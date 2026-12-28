@@ -8,6 +8,7 @@ public:
 private:
     Windows::UI::Xaml::Controls::Button^ runButton;
     Windows::UI::Xaml::Controls::Button^ lanButton;
+    Windows::UI::Xaml::Controls::Button^ remoteButton;
     Windows::UI::Xaml::Controls::TextBox^ hostBox;
     Windows::UI::Xaml::Controls::PasswordBox^ codeBox;
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;

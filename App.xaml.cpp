@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <chrono>
+#include <cstring>
 using namespace Platform;
 using namespace concurrency;
 using namespace Windows::ApplicationModel;
@@ -50,14 +51,14 @@ bool validCode(String^ value){
     for(wchar_t c:std::wstring(value->Data()))if(c<L'0'||c>L'9')return false;
     return true;
 }
-std::wstring lanProbe(String^ host,String^ code){
+std::wstring lanProbe(String^ host,String^ code,bool remote){
     using namespace Windows::Networking;
     using namespace Windows::Networking::Sockets;
     using Clock=std::chrono::steady_clock;
     if(!validPrivateHost(host)||!validCode(code))throw std::invalid_argument("Enter a private IPv4 address and eight digits.");
     auto socket=ref new StreamSocket();
     socket->Control->NoDelay=true;
-    Windows::Foundation::TimeSpan deadline;deadline.Duration=400000000LL;
+    Windows::Foundation::TimeSpan deadline;deadline.Duration=remote?600000000LL:400000000LL;
     auto watchdog=ThreadPoolTimer::CreateTimer(ref new TimerElapsedHandler([socket](ThreadPoolTimer^){
         try{delete socket;}catch(...){}
     }),deadline);
@@ -78,10 +79,41 @@ std::wstring lanProbe(String^ host,String^ code){
             reader->ReadBytes(bytes);return bytes;
         };
         auto hello=ref new Array<unsigned char>(12);
-        hello[0]='C';hello[1]='G';hello[2]='N';hello[3]='1';
+        hello[0]='C';hello[1]='G';hello[2]=remote?'M':'N';hello[3]='1';
         for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
         send(hello);auto ack=receive(4);
         if(ack[0]!='O'||ack[1]!='K'||ack[2]!='A'||ack[3]!='Y')throw std::runtime_error("Pairing rejected");
+
+        if(remote){
+            auto header=receive(4);
+            uint32_t n=0;std::memcpy(&n,header->Data,4);
+            if(n!=128&&n!=256&&n!=512&&n!=1024)throw std::runtime_error("Unsupported remote matrix size");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient remote GPU memory budget");
+            unsigned count=n*n,bytes=count*4;
+            std::vector<float> a(count),b(count);
+            {auto data=receive(bytes);std::memcpy(a.data(),data->Data,bytes);}
+            {auto data=receive(bytes);std::memcpy(b.data(),data->Data,bytes);}
+            auto result=cg::remoteGemm(shader(L"matmul.cso"),n,a,b);
+            uint64_t dispatchUs=static_cast<uint64_t>(result.dispatch*1000000.0+0.5);
+            uint64_t totalUs=static_cast<uint64_t>(result.total*1000000.0+0.5);
+            if(!dispatchUs||totalUs<dispatchUs)throw std::runtime_error("Remote timing invalid");
+            auto meta=ref new Array<unsigned char>(24);
+            meta[0]='R';meta[1]='E';meta[2]='S';meta[3]='1';
+            std::memcpy(meta->Data+4,&n,4);std::memcpy(meta->Data+8,&dispatchUs,8);std::memcpy(meta->Data+16,&totalUs,8);
+            send(meta);
+            auto data=ref new Array<unsigned char>(bytes);
+            std::memcpy(data->Data,result.output.data(),bytes);send(data);
+            auto finalAck=receive(4);
+            if(finalAck[0]!='P'||finalAck[1]!='A'||finalAck[2]!='S'||finalAck[3]!='S')throw std::runtime_error("Mac did not validate result");
+            watchdog->Cancel();
+            std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+            o<<L"Remote GEMM "<<n<<L" x "<<n<<L": PASS (Mac validated full result)\n"
+             <<L"GPU dispatch+wait: "<<result.dispatch*1000<<L" ms\n"
+             <<L"GPU setup/upload/dispatch/readback: "<<result.total*1000<<L" ms\n"
+             <<L"See Mac for end-to-end time and local comparison.\n";
+            return o.str();
+        }
         std::vector<double> rtts,rates;
         for(unsigned trial=0;trial<13;++trial){
             unsigned size=trial<10?64u:1048576u;
@@ -108,7 +140,7 @@ App::App(){InitializeComponent();}
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^){
     auto panel=ref new StackPanel();
     panel->Margin=Thickness(48);
-    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.2.0 preview";title->FontSize=36;
+    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.3.0 preview";title->FontSize=36;
     title->TextWrapping=TextWrapping::Wrap;
     panel->Children->Append(title);
     auto subtitle=ref new TextBlock();subtitle->Text=L"CPU, memory and Direct3D compute | Press A on Run benchmark.";
@@ -117,12 +149,14 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     runButton=ref new Button();runButton->Content=L"Run benchmark";runButton->FontSize=26;
     runButton->Click+=ref new RoutedEventHandler(this,&App::Run);
     panel->Children->Append(runButton);
-    auto lanTitle=ref new TextBlock();lanTitle->Text=L"Optional LAN test (Mac helper running)";lanTitle->FontSize=22;lanTitle->Margin=Thickness(0,20,0,4);
+    auto lanTitle=ref new TextBlock();lanTitle->Text=L"LAN and remote GEMM (Mac helper running)";lanTitle->FontSize=22;lanTitle->Margin=Thickness(0,20,0,4);
     panel->Children->Append(lanTitle);
     hostBox=ref new TextBox();hostBox->Header=L"Mac private IPv4";hostBox->PlaceholderText=L"192.168.x.x";hostBox->MaxLength=15;panel->Children->Append(hostBox);
     codeBox=ref new PasswordBox();codeBox->Header=L"One-time 8-digit pairing code";codeBox->MaxLength=8;panel->Children->Append(codeBox);
     lanButton=ref new Button();lanButton->Content=L"Run LAN test";lanButton->Click+=ref new RoutedEventHandler(this,&App::RunLan);
     panel->Children->Append(lanButton);
+    remoteButton=ref new Button();remoteButton->Content=L"Run remote GEMM";remoteButton->Click+=ref new RoutedEventHandler(this,&App::RunLan);
+    panel->Children->Append(remoteButton);
     lanOutput=ref new TextBlock();lanOutput->TextWrapping=TextWrapping::Wrap;panel->Children->Append(lanOutput);
     output=ref new TextBlock();output->Text=L"Ready. Keep this app in the foreground.";output->FontSize=20;
     output->IsTextSelectionEnabled=false;output->TextWrapping=TextWrapping::Wrap;output->Margin=Thickness(0,20,0,0);
@@ -133,10 +167,10 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     Window::Current->Activate();runButton->Focus(FocusState::Programmatic);
 }
 void App::Run(Object^,RoutedEventArgs^){
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this](Windows::Foundation::IAsyncAction^){
         std::wostringstream report;report<<std::fixed<<std::setprecision(3);
-        report<<L"ConsoleGrid Benchmark v0.2.0 preview | Release x64 | FP32\n";
+        report<<L"ConsoleGrid Benchmark v0.3.0 preview | Release x64 | FP32\n";
         try {
             auto usage=MemoryManager::AppMemoryUsage;auto limit=MemoryManager::AppMemoryUsageLimit;
             auto remaining=limit>usage?limit-usage:0;
@@ -181,29 +215,30 @@ void App::Run(Object^,RoutedEventArgs^){
         catch(...){report<<L"\nReport save failed";}
         auto finalText=ref new String(report.str().c_str());
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,finalText](){
-            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
+            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
         }));
     }));
 }
 
-void App::RunLan(Object^,RoutedEventArgs^){
+void App::RunLan(Object^ sender,RoutedEventArgs^){
+    bool remote=sender==remoteButton;
     auto host=hostBox->Text;auto code=codeBox->Password;
     if(!validPrivateHost(host)||!validCode(code)){lanOutput->Text=L"Enter the Mac private IPv4 and current eight-digit code.";return;}
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
-    codeBox->Password=L"";lanOutput->Text=L"Connecting to Mac (up to 40 seconds)...";
-    ThreadPool::RunAsync(ref new WorkItemHandler([this,host,code](Windows::Foundation::IAsyncAction^){
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
+    codeBox->Password=L"";lanOutput->Text=remote?L"Remote GPU job (up to 60 seconds)...":L"Connecting to Mac (up to 40 seconds)...";
+    ThreadPool::RunAsync(ref new WorkItemHandler([this,host,code,remote](Windows::Foundation::IAsyncAction^){
         std::wstring result;
-        try{result=lanProbe(host,code);}
+        try{result=lanProbe(host,code,remote);}
         catch(Exception^ e){result=L"LAN probe failed: ";result+=e->Message->Data();}
         catch(const std::exception& e){result=L"LAN probe failed: ";result+=werror(e.what());}
         catch(...){result=L"LAN probe failed: unknown error";}
         auto content=ref new String(result.c_str());
         try{
-            auto f=create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(L"lan-report.txt",CreationCollisionOption::ReplaceExisting)).get();
+            auto f=create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(remote?L"remote-gemm-report.txt":L"lan-report.txt",CreationCollisionOption::ReplaceExisting)).get();
             create_task(FileIO::WriteTextAsync(f,content)).get();
         }catch(...){}
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,content](){
-            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
+            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
         }));
     }));
 }
