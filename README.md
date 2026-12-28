@@ -1,8 +1,8 @@
-# ConsoleGrid Benchmark v0.1.0
+# ConsoleGrid Benchmark v0.11.0 preview
 
-A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service, networking capabilities or AI model needed.
+A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, or arbitrary remote execution service. A small trained MLP is bundled for the optional inference mode. Optional private-LAN echo test uses standard UWP networking.
 
-**Status:** source prototype, not a certified Xbox binary. Portable C++ tests passed on Linux; the Windows build, self-signed package generation, shader compilation, installation and GPU execution have **not** yet been run. The GitHub Actions workflow is supplied to build and validate the APPX on Windows. Do not interpret the source release as an installable package.
+**Status:** v0.4.0 resident chains validated on one retail Xbox Series X (424.488 GEMM GFLOP/s at 1024² / 32 layers). v0.5.0 preview A hybrid benchmark passed 24/24 outputs and measured a single 1.0219x speedup; reproducibility not established. v0.6.0 adds a register-blocked FP32 shader alongside the original for A/B tests. The blocked shader validated on retail Series X at 714.570 GFLOP/s versus 424.485 for baseline, both max error 0. The v0.7.0 persistent session validated all 24 jobs, but was slower than Mac alone (0.7244x). v0.8.0 compact Monte Carlo validated 8/8 counts twice on retail Series X; single 50/50 trial 0.8537x, single 25/75 trial 2.0184x (48.187 ms local vs 23.874 ms hybrid), repeatability not established. v0.9.0 validated persistent Monte Carlo sessions and calibrated split selection on retail Xbox Series X: median 2.6808x warm speedup, 144/144 aggregate counts validated in one session (7 measured warm trials, 14 Mac trials). v0.10.0 grouped Monte Carlo validated 576/576 counts and measured 3.4933x warm speedup in one session (7 warm hybrid trials). v0.11.0 introduces a trained 64→64→10 handwritten-digit MLP, with full-logit validation against local FP32 NumPy; hardware test pending. See [inference guide](docs/DIGITS-INFERENCE.md). See [grouped benchmark](docs/MONTE-GROUP.md). See [session guide](docs/MONTE-SESSION.md). See [GPU optimization guide](docs/GPU-OPTIMIZATION.md).
 
 ## Start here
 
@@ -16,11 +16,11 @@ The supported path is to push the entire directory (including the hidden `.githu
 |---|---|---|
 | Memory budget | WinRT MemoryManager | app usage, limit and remaining MiB |
 | Bounded allocation | touch pages, up to 64 MiB subject to budget | completed chunk and observed usage |
-| CPU FP32 GEMM | 512² matrices; transposed B; 1, 2, 4 workers | median wall time, GFLOP/s, checksum |
+| CPU FP32 GEMM | 512² matrices; transposed B; 1, 2, 4, optionally 8 workers | median wall time, GFLOP/s, checksum |
 | CPU copy | two buffers of up to 32 MiB each, budget bound | effective read+write GB/s |
 | Direct3D 11 | hardware device creation at FL 11.0 | HRESULT |
 | Direct3D 12 | device at FL 11.0, adapter query and optional capability checks | device, adapter, SM6.0 and native 16-bit ops probes |
-| GPU FP32 GEMM | tiled 16×16 HLSL shader, 512² matrices | median submit+wait and optional GPU timestamp bandwidth-independent compute rate |
+| GPU FP32 GEMM | tiled 16×16 HLSL shader, 256², 512² and 1024² matrices | median submit+wait and optional GPU timestamp bandwidth-independent compute rate |
 | GPU vector addition | 1,048,576 floats; 256 threads/group | effective read+write GB/s, wall and optional GPU timestamp |
 | Correctness | full GPU readback vs deterministic CPU result | PASS/FAIL; failed kernels do not publish throughput |
 
@@ -73,3 +73,4 @@ Official references:
 - [GitHub Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md)
 
 Microsoft SDKs, the Microsoft runtime dependency and GitHub infrastructure are not part of this MIT license; use them under their respective terms.
+
