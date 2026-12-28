@@ -25,11 +25,17 @@ $dist = Join-Path $root 'dist'
 foreach ($dir in @($build,$dist)) { if(Test-Path $dir){Remove-Item -Recurse -Force $dir} }
 New-Item -ItemType Directory -Force $pkg,$dist | Out-Null
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul.cso','shaders\matmul.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul_relu.cso','shaders\matmul_relu.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul_relu_blocked.cso','shaders\matmul_relu_blocked.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','monte_carlo.cso','shaders\monte_carlo.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer1','/O3','/Fo','digits_mlp.cso','shaders\digits_mlp.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer2','/O3','/Fo','digits_layer2.cso','shaders\digits_mlp.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer3','/O3','/Fo','digits_layer3.cso','shaders\digits_mlp.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso','shaders\vector_add.hlsl')
 Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
 $apps = @(Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Name -like 'ConsoleGrid*' -and $_.Extension -in @('.appx','.msix') })
 if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX/MSIX, got $($apps.Count). Check build log."}
-$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.1.0_x64.appx'
+$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.12.0_x64.appx'
 # APPX and MSIX use the same underlying package format; give the unsigned package
 # an APPX name for the Xbox Device Portal before signing and validating.
 Write-Host "Found unsigned package: $($apps[0].Name)"
@@ -64,11 +70,11 @@ try {
 # Extract for validation; never deliver extracted internals.
 $unpacked = Join-Path $build 'verify'
 Run-Tool $makeAppx @('unpack','/p',$app,'/d',$unpacked,'/o')
-foreach ($required in @('ConsoleGrid.exe','matmul.cso','vector_add.cso','AppxManifest.xml')) {
+foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul_relu_blocked.cso','monte_carlo.cso','digits_mlp.cso','digits_layer2.cso','digits_layer3.cso','vector_add.cso','AppxManifest.xml')) {
     if(!(Test-Path (Join-Path $unpacked $required))){throw "Package missing $required"}
 }
 [xml]$manifest=Get-Content (Join-Path $unpacked 'AppxManifest.xml')
-if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.1.0.0'){throw 'Packaged identity mismatch'}
+if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.12.0.0'){throw 'Packaged identity mismatch'}
 $dependencies = Join-Path $dist 'Dependencies'
 New-Item -ItemType Directory -Force $dependencies | Out-Null
 $dep = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -match 'VCLibs.*x64' -and $_.Name -notmatch 'Debug|Desktop' })
@@ -81,9 +87,32 @@ if($dep.Count -eq 0 -and ($manifest.Package.Dependencies.PackageDependency | Whe
     throw 'Package requires VCLibs but x64 retail framework APPX was not located.'
 }
 Copy-Item 'docs/INSTALLAZIONE.md' $dist
+Copy-Item 'docs/LAN-TEST.md' $dist
+Copy-Item 'tools/lan_probe.py' $dist
+Copy-Item 'tools/remote_gemm.py' $dist
+Copy-Item 'docs/REMOTE-GEMM.md' $dist
+Copy-Item 'tools/resident_gemm.py' $dist
+Copy-Item 'docs/RESIDENT-LAYERS.md' $dist
+Copy-Item 'docs/GPU-OPTIMIZATION.md' $dist
+Copy-Item 'tools/hybrid_benchmark.py' $dist
+Copy-Item 'docs/HYBRID-BENCHMARK.md' $dist
+Copy-Item 'tools/persistent_benchmark.py' $dist
+Copy-Item 'docs/PERSISTENT-SESSION.md' $dist
+Copy-Item 'tools/monte_benchmark.py' $dist
+Copy-Item 'tools/monte_session.py' $dist
+Copy-Item 'tools/monte_group.py' $dist
+Copy-Item 'tools/digits_inference.py' $dist
+Copy-Item 'tools/train_digits.py' $dist
+Copy-Item 'tools/digits_large_model.json' $dist
+Copy-Item 'docs/DIGITS-INFERENCE.md' $dist
+Copy-Item 'docs/MONTE-GROUP.md' $dist
+Copy-Item 'docs/MONTE-SESSION.md' $dist
+Copy-Item 'tools/monte_reference.cpp' $dist
+Copy-Item 'docs/MONTE-CARLO.md' $dist
 $hashLines = Get-ChildItem $dist -Recurse -File | ForEach-Object {
     $hash=Get-FileHash $_.FullName -Algorithm SHA256
     "$($hash.Hash.ToLower())  $($_.FullName.Substring($dist.Length+1).Replace('\','/'))"
 }
 $hashLines | Set-Content -Encoding ascii (Join-Path $dist 'SHA256SUMS.txt')
 Write-Host "Signed package staged at $dist"
+
