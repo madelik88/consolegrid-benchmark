@@ -65,6 +65,7 @@
     <Image Include="Assets\StoreLogo.png"><DeploymentContent>true</DeploymentContent></Image>
     <Image Include="Assets\Wide310x150Logo.png"><DeploymentContent>true</DeploymentContent></Image>
     <None Include="matmul.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul_relu.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>

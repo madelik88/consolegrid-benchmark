@@ -86,6 +86,54 @@ struct Engine {
         void* p=nullptr;D3D12_RANGE range{0,count*sizeof(T)};check(r->Map(0,&range,&p),"readback Map");
         std::memcpy(out,p,range.End);D3D12_RANGE noWrite{0,0};r->Unmap(0,&noWrite);
     }
+
+    RemoteResult resident(const std::vector<uint8_t>& shader,const std::vector<float>& x,const std::vector<float>& w,unsigned n,unsigned layers){
+        if(shader.empty())throw std::invalid_argument("Resident shader missing");
+        auto bytes=UINT64(x.size())*sizeof(float);
+        auto ux=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto uw=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto ping=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto pong=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto weight=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto rb=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload(ux.Get(),x);upload(uw.Get(),w);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Resident pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        // Keep the entire chain in one command list. Only initial input/weight and final output cross the GPU boundary.
+        begin();list->CopyBufferRegion(ping.Get(),0,ux.Get(),0,bytes);list->CopyBufferRegion(weight.Get(),0,uw.Get(),0,bytes);
+        transition(ping.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition(weight.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+        list->SetComputeRootShaderResourceView(1,weight->GetGPUVirtualAddress());
+        list->SetComputeRoot32BitConstant(3,n,0);
+        auto src=ping.Get();auto dst=pong.Get();
+        if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+        for(unsigned i=0;i<layers;++i){
+            list->SetComputeRootShaderResourceView(0,src->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2,dst->GetGPUVirtualAddress());
+            list->Dispatch((n+15)/16,(n+15)/16,1);
+            if(i+1<layers){
+                transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                transition(src,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                std::swap(src,dst);
+            }
+        }
+        uav(dst);
+        if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
+        transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(rb.Get(),0,dst,0,bytes);
+        if(timestamps)list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);
+        auto wall=submit();
+        double gpuSeconds=0;
+        if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpuSeconds=double(ts[1]-ts[0])/double(freq);}
+        std::vector<float> output(x.size());read(rb.Get(),output.data(),output.size());
+        return {std::move(output),wall,0,gpuSeconds};
+    }
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -130,6 +178,31 @@ struct Engine {
 };
 }
 
+
+RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned layers,const std::vector<float>& x,const std::vector<float>& w){
+    if((n!=128&&n!=256&&n!=512&&n!=1024)||(layers!=1&&layers!=4&&layers!=8&&layers!=16&&layers!=32)||x.size()!=size_t(n)*n||w.size()!=x.size())
+        throw std::invalid_argument("Resident chain shape");
+    for(float a:x)if(!std::isfinite(a)||std::abs(a)>8.0f)throw std::invalid_argument("Resident input out of range");
+    for(unsigned i=0;i<n;++i){
+        double sum=0;
+        for(unsigned j=0;j<n;++j){float a=w[size_t(i)*n+j];if(!std::isfinite(a)||a<0||a>1)throw std::invalid_argument("Resident weight out of range");sum+=a;}
+        if(sum>1.001)throw std::invalid_argument("Resident row sum exceeds bound");
+    }
+    // The host weights are also column-stochastic, keeping every output bounded.
+    for(unsigned j=0;j<n;++j){double sum=0;for(unsigned i=0;i<n;++i)sum+=w[size_t(i)*n+j];if(sum>1.001)throw std::invalid_argument("Resident column sum exceeds bound");}
+    auto start=Clock::now();
+    ComPtr<ID3D12Device> d;check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)),"Resident D3D12CreateDevice");
+    ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"Resident DXGI factory");
+    check(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)),"Resident adapter");
+    check(adapter->GetDesc1(&desc),"Resident adapter description");
+    if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
+    Engine e(d);auto r=e.resident(relu,x,w,n,layers);
+    r.total=std::chrono::duration<double>(Clock::now()-start).count();
+    for(float a:r.output)if(!std::isfinite(a)||a<0)throw std::runtime_error("Invalid resident output");
+    return r;
+}
+
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){
     if((n!=128&&n!=256&&n!=512&&n!=1024)||a.size()!=size_t(n)*n||b.size()!=a.size())throw std::invalid_argument("Remote matrix shape");
     for(float x:a)if(!std::isfinite(x)||std::abs(x)>8.0f)throw std::invalid_argument("Remote matrix value");
@@ -147,7 +220,7 @@ RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std:
     auto r=e.run(matmul,a,b,{},n,(n+15)/16,(n+15)/16,&output);
     auto total=std::chrono::duration<double>(Clock::now()-start).count();
     for(float x:output)if(!std::isfinite(x))throw std::runtime_error("Remote non-finite result");
-    return {std::move(output),r.wall,total};
+    return {std::move(output),r.wall,total,0};
 }
 
 std::wstring gpuReport(const std::vector<uint8_t>& matmul,const std::vector<uint8_t>& add){

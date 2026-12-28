@@ -1,8 +1,8 @@
-# ConsoleGrid Benchmark v0.3.1 preview
+# ConsoleGrid Benchmark v0.4.0 preview
 
 A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service or AI model needed. Optional private-LAN echo test uses standard UWP networking.
 
-**Status:** v0.1.0 and v0.2.0 preview passed their implemented tests on one retail Xbox Series X, including a Wi-Fi synthetic echo. This preview adds one bounded remote FP32 matrix multiplication with full host-side validation and Mac-local timing; actual remote GPU execution on Xbox is pending. See [remote GEMM guide](docs/REMOTE-GEMM.md) and [measured baseline](docs/V0.2-PLAN.md).
+**Status:** v0.3.1 preview remote FP32 GEMMs at 512 and 1024 passed full result validation on one retail Xbox Series X. This development preview adds a synthetic resident dense/ReLU chain with one GPU command list, one upload and final readback; actual Xbox resident execution and Mac Accelerate chain timing remain untested. See [measured baseline](docs/RESIDENT-LAYERS.md) and [remote GEMM guide](docs/REMOTE-GEMM.md).
 
 ## Start here
 
