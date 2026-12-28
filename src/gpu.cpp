@@ -248,7 +248,7 @@ struct Engine {
     }
     void digits(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<uint32_t>& q,const std::vector<float>& x,unsigned rows,unsigned rounds,Clock::time_point start,
         const std::function<void(double)>& ready,
-        const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
+        const std::function<bool(unsigned&,unsigned&,unsigned&,std::vector<float>&)>& receive,
         const std::function<void(const RemoteResult&)>& result){
         UINT64 xb=UINT64(x.size())*4,wb=UINT64(w.size())*4,ob=UINT64(rows)*10*4,qb=UINT64(q.size())*4;
         auto ux=buffer(xb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -277,11 +277,23 @@ struct Engine {
         transition(dw.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         submit();ready(std::chrono::duration<double>(Clock::now()-start).count());
         for(unsigned i=0;i<rounds;++i){
-            unsigned first=0,n=0,kernel=0;receive(first,n,kernel);
+            unsigned first=0,n=0,kernel=0;std::vector<float> fresh;
+            if(!receive(first,n,kernel,fresh))break;
             if(kernel>1)throw std::invalid_argument("Digits MLP kernel");
             if(!n||first>=rows||n>rows-first)throw std::invalid_argument("Digits MLP range");
             auto t=Clock::now();
-            begin();list->SetComputeRootSignature(root.Get());
+            if(!fresh.empty()){
+                if(first||fresh.size()!=size_t(n)*64)throw std::invalid_argument("Streaming MLP input size");
+                for(float v:fresh)if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Invalid streaming input");
+                upload(ux.Get(),fresh);
+            }
+            begin();
+            if(!fresh.empty()){
+                transition(dx.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,UINT64(fresh.size())*4);
+                transition(dx.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            }
+            list->SetComputeRootSignature(root.Get());
             list->SetComputeRoot32BitConstant(3,(n<<16)|first,0);
             if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
             auto layer=[&](unsigned j,ID3D12Resource* input,ID3D12Resource* output,unsigned cols){
@@ -445,9 +457,9 @@ void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
 
 void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<uint32_t>& q,const std::vector<float>& x,unsigned rows,unsigned rounds,
     const std::function<void(double)>& ready,
-    const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
+    const std::function<bool(unsigned&,unsigned&,unsigned&,std::vector<float>&)>& receive,
     const std::function<void(const RemoteResult&)>& result){
-    if(shader.size()!=5||std::any_of(shader.begin(),shader.end(),[](const std::vector<uint8_t>& s){return s.empty();})||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=1126410||q.size()!=282624||x.size()!=size_t(rows)*64)
+    if(shader.size()!=5||std::any_of(shader.begin(),shader.end(),[](const std::vector<uint8_t>& s){return s.empty();})||rows<1||rows>8192||rounds<1||rounds>64||w.size()!=1126410||q.size()!=282624||x.size()!=size_t(rows)*64)
         throw std::invalid_argument("Digits MLP shape");
     for(float v:w)if(!std::isfinite(v)||std::abs(v)>100.0f)throw std::invalid_argument("Invalid MLP weight");
     for(float v:x)if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Invalid MLP input");

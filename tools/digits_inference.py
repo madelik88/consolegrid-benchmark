@@ -85,7 +85,7 @@ def verify(actual,expected):
 def pair(conn,code):
     end=time.monotonic()+10
     hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGI4':
+    if hello[:4]!=b'CGI5':
         send_exact(conn,b'BADM',end)
         raise PermissionError('Select Run digits AI inference on Xbox')
     if not hmac.compare_digest(hello[4:],code.encode('ascii')):
@@ -97,7 +97,7 @@ def setup(conn,w,q,x,rounds):
     end=time.monotonic()+45
     wb=w.astype('<f4',copy=False).tobytes();xb=x.astype('<f4',copy=False).tobytes()
     t=time.perf_counter()
-    send_exact(conn,struct.pack('<II',len(x),rounds),end)
+    send_exact(conn,struct.pack('<III',len(x),rounds,1),end)
     send_exact(conn,wb,end);send_exact(conn,q.astype('<u4',copy=False).tobytes(),end);send_exact(conn,xb,end)
     magic,us=struct.unpack('<4sQ',recv_exact(conn,12,end))
     if magic!=b'IRD1' or not 0<us<=40_000_000:raise ValueError('invalid setup reply')
@@ -110,7 +110,7 @@ def remote(conn,first,n,kernel,compact):
     t=time.perf_counter()
     send_exact(conn,struct.pack('<III',first,n,kernel+2*int(compact)),end)
     magic,f,r,dispatch,total,gpu=HEADER.unpack(recv_exact(conn,HEADER.size,end))
-    if (magic,f,r)!=(b'CLS4' if compact else b'INF4',first,n) or not 0<dispatch<=total<=40_000_000 or gpu>total:
+    if (magic,f,r)!=(b'CLS5' if compact else b'INF5',first,n) or not 0<dispatch<=total<=40_000_000 or gpu>total:
         raise ValueError('invalid inference reply')
     if compact:
         result=np.frombuffer(recv_exact(conn,n,end),dtype='u1')
@@ -146,7 +146,7 @@ def choose_kernel(full,allow_quant=True):
     return min(full if allow_quant else (0,),key=lambda k:median_metric(full[k],metric)),use_gpu
 
 def session(conn,w,q,x,infer,expected,quant_expected,trials):
-    init=setup(conn,w,q,x,10+3*trials)
+    init=setup(conn,w,q,x,18+3*trials)
     labels=expected.argmax(axis=1).astype('u1')
     qlabels=quant_expected.argmax(axis=1).astype('u1')
     allow_quant=np.array_equal(labels,qlabels)
@@ -174,7 +174,7 @@ def session(conn,w,q,x,infer,expected,quant_expected,trials):
             for k in ((0,1) if i%2==0 else (1,0)):
                 full[k].append(run(len(x),k,False))
         kernel,used_gpu=choose_kernel(full,allow_quant)
-        for percent in (5,10,20,30):
+        for percent in (5,10,20,30,40,50,60,75):
             n=max(1,len(x)*percent//100)
             calibration[percent]=[run(n,kernel,True) for _ in range(2)]
         percent=min(calibration,key=lambda p:median_metric(calibration[p],0))
@@ -189,7 +189,7 @@ def report(x,y,expected,quant_expected,before,after,trials,results):
     accuracy=float(np.mean(expected[:len(y)].argmax(axis=1)==y))
     names={0:'blocked FP32',1:'blocked INT8 weight-only'}
     n=max(1,len(x)*percent//100)
-    lines=['ConsoleGrid v0.14.0 trained digits MLP A/B: PASS',
+    lines=['ConsoleGrid v0.15.0 trained digits MLP A/B: PASS',
            'Model: 64 -> 1024 ReLU -> 1024 ReLU -> 10 logits | 1,126,410 trained parameters',
            f'Held-out FP32 accuracy: {accuracy*100:.2f}% ({int(round(accuracy*len(y)))}/{len(y)})',
            f'Held-out INT8 weight-only accuracy: {100*np.mean(quant_expected[:len(y)].argmax(axis=1)==y):.2f}%',

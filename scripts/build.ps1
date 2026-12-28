@@ -39,7 +39,7 @@ Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso'
 Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
 $apps = @(Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Name -like 'ConsoleGrid*' -and $_.Extension -in @('.appx','.msix') })
 if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX/MSIX, got $($apps.Count). Check build log."}
-$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.14.0_x64.appx'
+$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.15.0_x64.appx'
 # APPX and MSIX use the same underlying package format; give the unsigned package
 # an APPX name for the Xbox Device Portal before signing and validating.
 Write-Host "Found unsigned package: $($apps[0].Name)"
@@ -78,7 +78,7 @@ foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul
     if(!(Test-Path (Join-Path $unpacked $required))){throw "Package missing $required"}
 }
 [xml]$manifest=Get-Content (Join-Path $unpacked 'AppxManifest.xml')
-if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.14.0.0'){throw 'Packaged identity mismatch'}
+if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.15.0.0'){throw 'Packaged identity mismatch'}
 $dependencies = Join-Path $dist 'Dependencies'
 New-Item -ItemType Directory -Force $dependencies | Out-Null
 $dep = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -match 'VCLibs.*x64' -and $_.Name -notmatch 'Debug|Desktop' })
@@ -106,6 +106,10 @@ Copy-Item 'tools/monte_benchmark.py' $dist
 Copy-Item 'tools/monte_session.py' $dist
 Copy-Item 'tools/monte_group.py' $dist
 Copy-Item 'tools/digits_inference.py' $dist
+Copy-Item 'tools/consolegrid.py' $dist
+Copy-Item 'tools/stream_benchmark.py' $dist
+Copy-Item 'tools/transformer_reference.py' $dist
+Copy-Item 'docs/STREAM-INFERENCE.md' $dist
 Copy-Item 'tools/train_digits.py' $dist
 Copy-Item 'tools/digits_large_model.json' $dist
 Copy-Item 'docs/DIGITS-INFERENCE.md' $dist

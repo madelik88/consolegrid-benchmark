@@ -80,10 +80,10 @@ class DigitsTests(unittest.TestCase):
             try:
                 with b:
                     end=time.monotonic()+5
-                    b.sendall(b'CGI412345678')
+                    b.sendall(b'CGI512345678')
                     self.assertEqual(recv_exact(b,4,end),b'OKAY')
-                    rows,rounds=struct.unpack('<II',recv_exact(b,8,end))
-                    self.assertEqual((rows,rounds),(8,19))
+                    rows,rounds,initial=struct.unpack('<III',recv_exact(b,12,end))
+                    self.assertEqual((rows,rounds),(8,27))
                     self.assertEqual(recv_exact(b,d.WEIGHTS*4,end),w.tobytes())
                     self.assertEqual(recv_exact(b,d.QWORDS*4,end),q.tobytes())
                     self.assertEqual(recv_exact(b,rows*64*4,end),x.tobytes())
@@ -95,7 +95,7 @@ class DigitsTests(unittest.TestCase):
                         v=(qe if flags&1 else expected)[first:first+n]
                         compact=flags&2
                         data=v.argmax(axis=1).astype('u1').tobytes() if compact else v.astype('<f4').tobytes()
-                        b.sendall(d.HEADER.pack(b'CLS4' if compact else b'INF4',first,n,100,200,90-10*(flags&1))+data)
+                        b.sendall(d.HEADER.pack(b'CLS5' if compact else b'INF5',first,n,100,200,90-10*(flags&1))+data)
                         self.assertEqual(recv_exact(b,4,end),b'PASS')
             except BaseException as e:errors.append(e)
         t=threading.Thread(target=peer);t.start()
@@ -105,7 +105,7 @@ class DigitsTests(unittest.TestCase):
             self.assertEqual(len(result[7]),3)
             self.assertEqual(result[3],int(np.array_equal(qe.argmax(1),expected.argmax(1))))
             self.assertTrue(result[4])
-            self.assertEqual(len(result[5]),4)
+            self.assertEqual(len(result[5]),8)
         t.join(6);self.assertFalse(t.is_alive());self.assertFalse(errors)
 
 if __name__=='__main__':unittest.main()
