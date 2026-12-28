@@ -199,6 +199,43 @@ struct Engine {
             result(j,RemoteResult{std::move(output),wall,total,gpu});
         }
     }
+    MonteResult monte(const std::vector<uint8_t>& shader,unsigned samples,unsigned jobs,uint32_t seed){
+        if(shader.empty())throw std::invalid_argument("Monte Carlo shader missing");
+        auto groups=samples/8192u;UINT64 bytes=UINT64(groups)*sizeof(uint32_t);
+        auto counts=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto rb=buffer(bytes*jobs,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Monte Carlo pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        begin();list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+        list->SetComputeRootUnorderedAccessView(2,counts->GetGPUVirtualAddress());
+        if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+        for(unsigned j=0;j<jobs;++j){
+            list->SetComputeRoot32BitConstant(3,seed+0x10000000u*j,0);
+            list->Dispatch(groups,1,1);
+            transition(counts.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(rb.Get(),bytes*j,counts.Get(),0,bytes);
+            if(j+1<jobs)transition(counts.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
+        double wall=submit(),gpu=0;
+        if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
+        std::vector<uint32_t> blocks(size_t(groups)*jobs),inside(jobs);
+        read(rb.Get(),blocks.data(),blocks.size());
+        for(unsigned j=0;j<jobs;++j){
+            uint64_t sum=0;
+            for(unsigned g=0;g<groups;++g){
+                auto c=blocks[size_t(j)*groups+g];if(c>8192)throw std::runtime_error("Invalid Monte Carlo group count");sum+=c;
+            }
+            if(sum>samples)throw std::runtime_error("Invalid Monte Carlo count");
+            inside[j]=static_cast<uint32_t>(sum);
+        }
+        return {std::move(inside),wall,0,gpu};
+    }
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -291,6 +328,21 @@ void residentSession(const std::vector<uint8_t>& shader,unsigned n,unsigned laye
     check(adapter->GetDesc1(&desc),"Session adapter description");
     if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
     Engine e(d);e.session(shader,w,n,layers,jobs,start,ready,receive,result);
+}
+
+MonteResult monteCarlo(const std::vector<uint8_t>& shader,unsigned samples,unsigned jobs,uint32_t seed){
+    if((samples!=(1u<<20)&&samples!=(1u<<22)&&samples!=(1u<<24)&&samples!=(1u<<26))||jobs<1||jobs>8)
+        throw std::invalid_argument("Monte Carlo shape");
+    auto start=Clock::now();
+    ComPtr<ID3D12Device> d;check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)),"Monte D3D12CreateDevice");
+    ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"Monte DXGI factory");
+    check(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)),"Monte adapter");
+    check(adapter->GetDesc1(&desc),"Monte adapter description");
+    if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
+    Engine e(d);auto r=e.monte(shader,samples,jobs,seed);
+    r.total=std::chrono::duration<double>(Clock::now()-start).count();
+    return r;
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){

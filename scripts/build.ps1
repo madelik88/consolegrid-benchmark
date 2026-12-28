@@ -27,11 +27,12 @@ New-Item -ItemType Directory -Force $pkg,$dist | Out-Null
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul.cso','shaders\matmul.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul_relu.cso','shaders\matmul_relu.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul_relu_blocked.cso','shaders\matmul_relu_blocked.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','monte_carlo.cso','shaders\monte_carlo.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso','shaders\vector_add.hlsl')
 Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
 $apps = @(Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Name -like 'ConsoleGrid*' -and $_.Extension -in @('.appx','.msix') })
 if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX/MSIX, got $($apps.Count). Check build log."}
-$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.7.0_x64.appx'
+$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.8.0_x64.appx'
 # APPX and MSIX use the same underlying package format; give the unsigned package
 # an APPX name for the Xbox Device Portal before signing and validating.
 Write-Host "Found unsigned package: $($apps[0].Name)"
@@ -66,11 +67,11 @@ try {
 # Extract for validation; never deliver extracted internals.
 $unpacked = Join-Path $build 'verify'
 Run-Tool $makeAppx @('unpack','/p',$app,'/d',$unpacked,'/o')
-foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul_relu_blocked.cso','vector_add.cso','AppxManifest.xml')) {
+foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul_relu_blocked.cso','monte_carlo.cso','vector_add.cso','AppxManifest.xml')) {
     if(!(Test-Path (Join-Path $unpacked $required))){throw "Package missing $required"}
 }
 [xml]$manifest=Get-Content (Join-Path $unpacked 'AppxManifest.xml')
-if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.7.0.0'){throw 'Packaged identity mismatch'}
+if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.8.0.0'){throw 'Packaged identity mismatch'}
 $dependencies = Join-Path $dist 'Dependencies'
 New-Item -ItemType Directory -Force $dependencies | Out-Null
 $dep = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -match 'VCLibs.*x64' -and $_.Name -notmatch 'Debug|Desktop' })
@@ -94,6 +95,9 @@ Copy-Item 'tools/hybrid_benchmark.py' $dist
 Copy-Item 'docs/HYBRID-BENCHMARK.md' $dist
 Copy-Item 'tools/persistent_benchmark.py' $dist
 Copy-Item 'docs/PERSISTENT-SESSION.md' $dist
+Copy-Item 'tools/monte_benchmark.py' $dist
+Copy-Item 'tools/monte_reference.cpp' $dist
+Copy-Item 'docs/MONTE-CARLO.md' $dist
 $hashLines = Get-ChildItem $dist -Recurse -File | ForEach-Object {
     $hash=Get-FileHash $_.FullName -Algorithm SHA256
     "$($hash.Hash.ToLower())  $($_.FullName.Substring($dist.Length+1).Replace('\','/'))"

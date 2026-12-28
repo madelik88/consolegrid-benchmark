@@ -1,8 +1,8 @@
-# ConsoleGrid Benchmark v0.7.0 preview
+# ConsoleGrid Benchmark v0.8.0 preview
 
 A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service or AI model needed. Optional private-LAN echo test uses standard UWP networking.
 
-**Status:** v0.4.0 resident chains validated on one retail Xbox Series X (424.488 GEMM GFLOP/s at 1024² / 32 layers). v0.5.0 preview A hybrid benchmark passed 24/24 outputs and measured a single 1.0219x speedup; reproducibility not established. v0.6.0 adds a register-blocked FP32 shader alongside the original for A/B tests. The blocked shader validated on retail Series X at 714.570 GFLOP/s versus 424.485 for baseline, both max error 0. v0.7.0 adds a bounded persistent session (new hardware test pending). See [GPU optimization guide](docs/GPU-OPTIMIZATION.md).
+**Status:** v0.4.0 resident chains validated on one retail Xbox Series X (424.488 GEMM GFLOP/s at 1024² / 32 layers). v0.5.0 preview A hybrid benchmark passed 24/24 outputs and measured a single 1.0219x speedup; reproducibility not established. v0.6.0 adds a register-blocked FP32 shader alongside the original for A/B tests. The blocked shader validated on retail Series X at 714.570 GFLOP/s versus 424.485 for baseline, both max error 0. The v0.7.0 persistent session validated all 24 jobs, but was slower than Mac alone (0.7244x). v0.8.0 adds a compact Monte Carlo GPU batch benchmark (hardware testing pending). See [GPU optimization guide](docs/GPU-OPTIMIZATION.md).
 
 ## Start here
 

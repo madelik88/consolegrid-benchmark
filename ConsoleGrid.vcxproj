@@ -67,6 +67,7 @@
     <None Include="matmul.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="matmul_relu.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="matmul_relu_blocked.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="monte_carlo.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
