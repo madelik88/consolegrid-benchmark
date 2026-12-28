@@ -1,0 +1,51 @@
+name: Build signed Xbox UWP APPX
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  portable-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test portable C++ core
+        run: |
+          g++ -std=c++14 -O3 -Wall -Wextra -Werror -pthread -Isrc src/core.cpp tests/core_test.cpp -o core_test
+          ./core_test
+  xbox-package:
+    needs: portable-tests
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check C++ UWP workload
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $path = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.VisualStudio.ComponentGroup.UWP.VC -property installationPath
+          if (!$path) {
+            $vs = & $vswhere -latest -version '[17.0,18.0)' -products '*' -property installationPath
+            if (!$vs) { throw 'Visual Studio 2022 not found' }
+            $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\setup.exe'
+            $p = Start-Process $installer -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.ComponentGroup.UWP.VC --quiet --norestart" -Wait -PassThru
+            if ($p.ExitCode -notin @(0,3010)) {throw "UWP workload install failed: $($p.ExitCode)"}
+          }
+      - name: Compile HLSL, build APPX, sign and verify
+        shell: powershell
+        run: ./scripts/build.ps1 -VerifyOnCI
+      - name: Upload signed package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConsoleGrid-Xbox-x64-v0.1.0
+          path: dist/
+          if-no-files-found: error
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-build-diagnostics
+          path: build/compile.binlog
+          if-no-files-found: ignore
