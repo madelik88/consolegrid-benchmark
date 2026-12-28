@@ -87,7 +87,8 @@ struct Engine {
         std::memcpy(out,p,range.End);D3D12_RANGE noWrite{0,0};r->Unmap(0,&noWrite);
     }
 
-    RemoteResult resident(const std::vector<uint8_t>& shader,const std::vector<float>& x,const std::vector<float>& w,unsigned n,unsigned layers){
+    RemoteResult resident(const std::vector<uint8_t>& shader,const std::vector<float>& x,const std::vector<float>& w,unsigned n,unsigned layers,unsigned block){
+        if(block!=16&&block!=32)throw std::invalid_argument("Resident block size");
         if(shader.empty())throw std::invalid_argument("Resident shader missing");
         auto bytes=UINT64(x.size())*sizeof(float);
         auto ux=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -116,7 +117,7 @@ struct Engine {
         for(unsigned i=0;i<layers;++i){
             list->SetComputeRootShaderResourceView(0,src->GetGPUVirtualAddress());
             list->SetComputeRootUnorderedAccessView(2,dst->GetGPUVirtualAddress());
-            list->Dispatch((n+15)/16,(n+15)/16,1);
+            list->Dispatch((n+block-1)/block,(n+block-1)/block,1);
             if(i+1<layers){
                 transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                 transition(src,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -179,7 +180,7 @@ struct Engine {
 }
 
 
-RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned layers,const std::vector<float>& x,const std::vector<float>& w){
+RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned layers,const std::vector<float>& x,const std::vector<float>& w,unsigned block){
     if((n!=128&&n!=256&&n!=512&&n!=1024)||(layers!=1&&layers!=4&&layers!=8&&layers!=16&&layers!=32)||x.size()!=size_t(n)*n||w.size()!=x.size())
         throw std::invalid_argument("Resident chain shape");
     for(float a:x)if(!std::isfinite(a)||std::abs(a)>8.0f)throw std::invalid_argument("Resident input out of range");
@@ -197,7 +198,7 @@ RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned l
     check(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)),"Resident adapter");
     check(adapter->GetDesc1(&desc),"Resident adapter description");
     if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
-    Engine e(d);auto r=e.resident(relu,x,w,n,layers);
+    Engine e(d);auto r=e.resident(relu,x,w,n,layers,block);
     r.total=std::chrono::duration<double>(Clock::now()-start).count();
     for(float a:r.output)if(!std::isfinite(a)||a<0)throw std::runtime_error("Invalid resident output");
     return r;
