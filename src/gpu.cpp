@@ -1,0 +1,168 @@
+#include "gpu.h"
+#include "core.h"
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d11.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <chrono>
+#include <cstring>
+#include <sstream>
+#include <iomanip>
+#include <stdexcept>
+#include <algorithm>
+using Microsoft::WRL::ComPtr;
+namespace cg {
+namespace {
+using Clock=std::chrono::steady_clock;
+void check(HRESULT hr,const char* op){
+    if(FAILED(hr)){std::ostringstream s;s<<op<<" HRESULT=0x"<<std::hex<<static_cast<unsigned long>(hr);throw std::runtime_error(s.str());}
+}
+std::wstring widen(const char* x){std::string s(x);return std::wstring(s.begin(),s.end());}
+struct Event { HANDLE h=CreateEventEx(nullptr,nullptr,0,EVENT_MODIFY_STATE|SYNCHRONIZE); ~Event(){if(h)CloseHandle(h);} };
+struct Engine {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D12RootSignature> root;
+    Event event;
+    UINT64 ticket=0;
+    Engine(ComPtr<ID3D12Device> d):device(d){
+        if(!event.h)throw std::runtime_error("CreateEventEx");
+        D3D12_COMMAND_QUEUE_DESC q{};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+        check(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)),"CreateCommandQueue");
+        check(device->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&allocator)),"CreateCommandAllocator");
+        check(device->CreateCommandList(0,q.Type,allocator.Get(),nullptr,IID_PPV_ARGS(&list)),"CreateCommandList");
+        check(list->Close(),"initial Close");
+        check(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)),"CreateFence");
+        D3D12_ROOT_PARAMETER p[4]{};
+        p[0].ParameterType=p[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;
+        p[0].Descriptor.ShaderRegister=0;p[1].Descriptor.ShaderRegister=1;
+        p[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;p[2].Descriptor.ShaderRegister=0;
+        p[3].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        p[3].Constants.ShaderRegister=0;p[3].Constants.Num32BitValues=1;
+        for(auto& x:p)x.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_SIGNATURE_DESC rd{};rd.NumParameters=4;rd.pParameters=p;
+        ComPtr<ID3DBlob> blob,error;
+        check(D3D12SerializeRootSignature(&rd,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&error),"SerializeRootSignature");
+        check(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root)),"CreateRootSignature");
+    }
+    void begin(){
+        check(allocator->Reset(),"Allocator Reset");
+        check(list->Reset(allocator.Get(),nullptr),"List Reset");
+    }
+    double submit(){
+        check(list->Close(),"List Close");
+        ID3D12CommandList* cmds[]={list.Get()};
+        auto start=Clock::now();
+        queue->ExecuteCommandLists(1,cmds);
+        check(queue->Signal(fence.Get(),++ticket),"Signal");
+        check(fence->SetEventOnCompletion(ticket,event.h),"SetEventOnCompletion");
+        if(WaitForSingleObjectEx(event.h,15000,FALSE)!=WAIT_OBJECT_0)
+            throw std::runtime_error("GPU wait timeout/failure");
+        check(device->GetDeviceRemovedReason(),"device removed");
+        return std::chrono::duration<double>(Clock::now()-start).count();
+    }
+    ComPtr<ID3D12Resource> buffer(UINT64 bytes,D3D12_HEAP_TYPE heap,D3D12_RESOURCE_STATES state,D3D12_RESOURCE_FLAGS flags=D3D12_RESOURCE_FLAG_NONE){
+        D3D12_HEAP_PROPERTIES h{};h.Type=heap;h.CreationNodeMask=1;h.VisibleNodeMask=1;
+        D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=bytes;d.Height=1;d.DepthOrArraySize=1;d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;d.Flags=flags;
+        ComPtr<ID3D12Resource> r;
+        check(device->CreateCommittedResource(&h,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&r)),"CreateCommittedResource");
+        return r;
+    }
+    void transition(ID3D12Resource* r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){
+        D3D12_RESOURCE_BARRIER x{};x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.pResource=r;x.Transition.StateBefore=a;x.Transition.StateAfter=b;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;list->ResourceBarrier(1,&x);
+    }
+    void uav(ID3D12Resource* r){D3D12_RESOURCE_BARRIER x{};x.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;x.UAV.pResource=r;list->ResourceBarrier(1,&x);}
+    void upload(ID3D12Resource* r,const std::vector<float>& data){
+        void* p=nullptr;D3D12_RANGE noRead{0,0};check(r->Map(0,&noRead,&p),"upload Map");
+        size_t bytes=data.size()*sizeof(float);std::memcpy(p,data.data(),bytes);D3D12_RANGE written{0,bytes};r->Unmap(0,&written);
+    }
+    template<typename T> void read(ID3D12Resource* r,T* out,size_t count){
+        void* p=nullptr;D3D12_RANGE range{0,count*sizeof(T)};check(r->Map(0,&range,&p),"readback Map");
+        std::memcpy(out,p,range.End);D3D12_RANGE noWrite{0,0};r->Unmap(0,&noWrite);
+    }
+    struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
+    Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy){
+        if(shader.empty()||a.empty()||a.size()!=b.size()||a.size()!=expected.size())throw std::invalid_argument("GPU input");
+        UINT64 bytes=a.size()*sizeof(float);
+        auto ua=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto ub=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto da=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto db=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto dc=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto rb=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload(ua.Get(),a);upload(ub.Get(),b);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"CreateComputePipelineState");
+        begin();list->CopyBufferRegion(da.Get(),0,ua.Get(),0,bytes);list->CopyBufferRegion(db.Get(),0,ub.Get(),0,bytes);
+        transition(da.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition(db.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);submit();
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        std::vector<double> wall,gpu;
+        for(int iter=0;iter<6;++iter){
+            begin();list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+            list->SetComputeRootShaderResourceView(0,da->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,db->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2,dc->GetGPUVirtualAddress());list->SetComputeRoot32BitConstant(3,n,0);
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+            list->Dispatch(gx,gy,1);uav(dc.Get());
+            if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
+            double seconds=submit();
+            if(iter)wall.push_back(seconds);
+            if(timestamps&&iter){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu.push_back(double(ts[1]-ts[0])/double(freq));}
+        }
+        // The buffer has decayed to COMMON after the completed prior submission.
+        // CopyBufferRegion implicitly promotes it to COPY_SOURCE.
+        begin();
+        list->CopyBufferRegion(rb.Get(),0,dc.Get(),0,bytes);submit();
+        std::vector<float> output(expected.size());read(rb.Get(),output.data(),output.size());
+        return {median(wall),gpu.size()==5?median(gpu):0,gpu.size()==5,equal(output,expected)};
+    }
+};
+}
+std::wstring gpuReport(const std::vector<uint8_t>& matmul,const std::vector<uint8_t>& add){
+    std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+    ComPtr<ID3D11Device> d11;D3D_FEATURE_LEVEL got{};D3D_FEATURE_LEVEL fl[]={D3D_FEATURE_LEVEL_11_0};
+    HRESULT hr11=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,fl,1,D3D11_SDK_VERSION,&d11,&got,nullptr);
+    o<<L"D3D11 FL11.0 hardware probe: "<<(SUCCEEDED(hr11)?L"PASS":L"FAIL")<<L" (0x"<<std::hex<<static_cast<unsigned long>(hr11)<<std::dec<<L")\n";
+    d11.Reset();
+    try {
+        ComPtr<ID3D12Device> d;
+        check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)),"D3D12CreateDevice FL11.0");
+        o<<L"D3D12 FL11.0 device: PASS\n";
+        ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+        if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))&&SUCCEEDED(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)))&&SUCCEEDED(adapter->GetDesc1(&desc))){
+            o<<L"DXGI adapter: "<<desc.Description<<L"; vendor 0x"<<std::hex<<desc.VendorId<<std::dec<<L"\n";
+            if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE){o<<L"Software adapter detected; skipping GPU benchmarks.\n";return o.str();}
+        }else o<<L"DXGI adapter identity unavailable; hardware identity unconfirmed.\n";
+        D3D12_FEATURE_DATA_SHADER_MODEL sm{D3D_SHADER_MODEL_6_0};
+        HRESULT smhr=d->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,&sm,sizeof(sm));
+        o<<L"Shader model 6.0 probe: "<<(SUCCEEDED(smhr)&&sm.HighestShaderModel>=D3D_SHADER_MODEL_6_0?L"supported":L"not confirmed")<<L"; benchmarks use cs_5_1\n";
+        D3D12_FEATURE_DATA_D3D12_OPTIONS4 opt4{};
+        HRESULT fp16hr=d->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4,&opt4,sizeof(opt4));
+        o<<L"Native 16-bit shader ops: "<<(SUCCEEDED(fp16hr)?(opt4.Native16BitShaderOpsSupported?L"reported supported":L"reported unavailable"):L"not confirmed")<<L" (no FP16 throughput test)\n";
+        Engine e(d);
+        unsigned n=512;auto m=matrices(n);auto ref=multiply(m,1);
+        auto r=e.run(matmul,m.a,m.b,ref,n,(n+15)/16,(n+15)/16);
+        o<<L"GPU FP32 GEMM 512: "<<(r.valid?L"PASS":L"FAIL")<<L"; submit+wait "<<r.wall*1000<<L" ms";
+        if(r.valid)o<<L"; "<<2.0*n*n*n/r.wall/1e9<<L" wall GFLOP/s";
+        if(r.timestamps&&r.valid)o<<L"; GPU timestamp "<<r.gpu*1000<<L" ms; "<<2.0*n*n*n/r.gpu/1e9<<L" GFLOP/s";else o<<L"; GPU rate not reported";
+        o<<L"\n";
+        unsigned count=1u<<20;std::vector<float>a(count),b(count),ref2(count);
+        for(unsigned i=0;i<count;++i){a[i]=float(i%251)/8.f;b[i]=float(i%117)/8.f;ref2[i]=a[i]+b[i];}
+        auto v=e.run(add,a,b,ref2,count,(count+255)/256,1);
+        o<<L"GPU vector add (1M floats): "<<(v.valid?L"PASS":L"FAIL")<<L"; submit+wait "<<v.wall*1000<<L" ms";
+        if(v.valid)o<<L"; "<<12.0*count/v.wall/1e9<<L" effective wall GB/s";
+        if(v.timestamps&&v.valid)o<<L"; GPU timestamp "<<v.gpu*1000<<L" ms; "<<12.0*count/v.gpu/1e9<<L" effective GB/s";
+        else o<<L"; GPU rate not reported";
+        o<<L"\n";
+    }catch(const std::exception& e){o<<L"GPU stage stopped: "<<widen(e.what())<<L"\n";}catch(...){o<<L"GPU stage stopped: unknown exception\n";}
+    return o.str();
+}
+}

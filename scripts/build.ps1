@@ -1,0 +1,78 @@
+param([switch]$VerifyOnCI)
+$ErrorActionPreference = 'Stop'
+Set-Location (Split-Path -Parent $PSScriptRoot)
+$root = (Get-Location).Path
+$sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.22621.0\x64'
+$fxc = Join-Path $sdk 'fxc.exe'
+$signTool = Join-Path $sdk 'signtool.exe'
+$makeAppx = Join-Path $sdk 'makeappx.exe'
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+foreach ($file in @($fxc,$signTool,$makeAppx,$vswhere)) {
+    if (!(Test-Path $file)) { throw "Required tool missing: $file" }
+}
+$vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.ComponentGroup.UWP.VC -property installationPath
+if (!$vs) { throw 'Install Visual Studio 2022 with C++ (v143) Universal Windows Platform tools and Windows SDK 10.0.22621.0.' }
+$msbuild = Join-Path $vs 'MSBuild\Current\Bin\MSBuild.exe'
+function Run-Tool {
+    param([string]$Tool, [string[]]$Arguments)
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Tool exited with code $LASTEXITCODE" }
+}
+$build = Join-Path $root 'build'
+$pkg = Join-Path $build 'packages'
+$dist = Join-Path $root 'dist'
+# Remove only this project's generated directories.
+foreach ($dir in @($build,$dist)) { if(Test-Path $dir){Remove-Item -Recurse -Force $dir} }
+New-Item -ItemType Directory -Force $pkg,$dist | Out-Null
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul.cso','shaders\matmul.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso','shaders\vector_add.hlsl')
+Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
+$apps = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -like 'ConsoleGrid*' })
+if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX, got $($apps.Count). Check build log."}
+$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.1.0_x64.appx'
+Copy-Item $apps[0].FullName $app
+# No private key leaves the runner; only the public certificate is distributed.
+$cer = Join-Path $dist 'ConsoleGrid_Development.cer'
+$cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=ConsoleGrid Development' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3','2.5.29.19={text}') -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddYears(1)
+try {
+    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+    Run-Tool $signTool @('sign','/fd','SHA256','/s','My','/sha1',$cert.Thumbprint,$app)
+    if($VerifyOnCI){
+        # Trust only inside the disposable GitHub runner, not on the user's Mac.
+        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+        try { Run-Tool $signTool @('verify','/pa','/v',$app) }
+        finally { Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" -ErrorAction SilentlyContinue }
+    }
+} finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue }
+# Confirm package carries a signature using the archive itself.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive=[System.IO.Compression.ZipFile]::OpenRead($app)
+try {
+    if(!$archive.GetEntry('AppxSignature.p7x')){throw 'Missing APPX signature'}
+} finally {$archive.Dispose()}
+# Extract for validation; never deliver extracted internals.
+$unpacked = Join-Path $build 'verify'
+Run-Tool $makeAppx @('unpack','/p',$app,'/d',$unpacked,'/o')
+foreach ($required in @('ConsoleGrid.exe','matmul.cso','vector_add.cso','AppxManifest.xml')) {
+    if(!(Test-Path (Join-Path $unpacked $required))){throw "Package missing $required"}
+}
+[xml]$manifest=Get-Content (Join-Path $unpacked 'AppxManifest.xml')
+if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.1.0.0'){throw 'Packaged identity mismatch'}
+$dependencies = Join-Path $dist 'Dependencies'
+New-Item -ItemType Directory -Force $dependencies | Out-Null
+$dep = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -match 'VCLibs.*x64' -and $_.Name -notmatch 'Debug|Desktop' })
+if ($dep.Count -eq 0) {
+    $vcSdk = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\AppX\Retail\x64'
+    if(Test-Path $vcSdk) { $dep = @(Get-ChildItem $vcSdk -Filter '*.appx' | Where-Object { $_.Name -notmatch 'Debug|Desktop' }) }
+}
+foreach($d in $dep){Copy-Item $d.FullName (Join-Path $dependencies $d.Name) -Force}
+if($dep.Count -eq 0 -and ($manifest.Package.Dependencies.PackageDependency | Where-Object {$_.Name -like 'Microsoft.VCLibs*'})){
+    throw 'Package requires VCLibs but x64 retail framework APPX was not located.'
+}
+Copy-Item 'docs/INSTALLAZIONE.md' $dist
+$hashLines = Get-ChildItem $dist -Recurse -File | ForEach-Object {
+    $hash=Get-FileHash $_.FullName -Algorithm SHA256
+    "$($hash.Hash.ToLower())  $($_.FullName.Substring($dist.Length+1).Replace('\','/'))"
+}
+$hashLines | Set-Content -Encoding ascii (Join-Path $dist 'SHA256SUMS.txt')
+Write-Host "Signed package staged at $dist"
