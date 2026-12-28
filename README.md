@@ -1,4 +1,4 @@
-# ConsoleGrid Benchmark v0.3.0 preview
+# ConsoleGrid Benchmark v0.3.1 preview
 
 A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service or AI model needed. Optional private-LAN echo test uses standard UWP networking.
 

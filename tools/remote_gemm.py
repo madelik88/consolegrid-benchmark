@@ -72,8 +72,13 @@ def job(conn, code, n, a, b, expected, timeout=40):
     if sys.byteorder != 'little' or a.itemsize != 4:
         raise RuntimeError('requires little-endian FP32 host')
     end = time.monotonic() + timeout
-    if not hmac.compare_digest(recv_exact(conn, 12, end), b'CGM1'+code.encode('ascii')):
-        raise PermissionError('pairing rejected')
+    hello = recv_exact(conn, 12, end)
+    if hello[:4] != b'CGM1':
+        send_exact(conn, b'BADM', end)
+        raise PermissionError('pairing rejected: expected remote GEMM mode (not LAN test)')
+    if not hmac.compare_digest(hello[4:], code.encode('ascii')):
+        send_exact(conn, b'BADC', end)
+        raise PermissionError('pairing rejected: one-time code incorrect')
     send_exact(conn, b'OKAY', end)
     ab, bb = a.tobytes(), b.tobytes()
     start = time.perf_counter()

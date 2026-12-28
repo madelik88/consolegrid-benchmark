@@ -14,6 +14,8 @@ private:
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
     Windows::UI::Xaml::Controls::TextBlock^ output;
     Windows::UI::Core::CoreDispatcher^ dispatcher;
+    void StartNetwork(bool remote);
+    void RunRemote(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunLan(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void Run(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
 };

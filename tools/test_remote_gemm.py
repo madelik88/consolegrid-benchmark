@@ -30,6 +30,13 @@ class RemoteTests(unittest.TestCase):
         a,b=r.matrices(128); server,client=socket.socketpair()
         with server,client:
             client.sendall(b'CGM199999999')
-            with self.assertRaises(PermissionError): r.job(server,'01234567',128,a,b,a,timeout=1)
+            with self.assertRaisesRegex(PermissionError,'code incorrect'): r.job(server,'01234567',128,a,b,a,timeout=1)
+            self.assertEqual(client.recv(4),b'BADC')
+    def test_wrong_mode(self):
+        a,b=r.matrices(128); server,client=socket.socketpair()
+        with server,client:
+            client.sendall(b'CGN101234567')
+            with self.assertRaisesRegex(PermissionError,'expected remote GEMM mode'): r.job(server,'01234567',128,a,b,a,timeout=1)
+            self.assertEqual(client.recv(4),b'BADM')
 
 if __name__=='__main__': unittest.main()
