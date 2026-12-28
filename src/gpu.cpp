@@ -79,9 +79,9 @@ struct Engine {
         D3D12_RESOURCE_BARRIER x{};x.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;x.Transition.pResource=r;x.Transition.StateBefore=a;x.Transition.StateAfter=b;x.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;list->ResourceBarrier(1,&x);
     }
     void uav(ID3D12Resource* r){D3D12_RESOURCE_BARRIER x{};x.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;x.UAV.pResource=r;list->ResourceBarrier(1,&x);}
-    void upload(ID3D12Resource* r,const std::vector<float>& data){
+    template<typename T> void upload(ID3D12Resource* r,const std::vector<T>& data){
         void* p=nullptr;D3D12_RANGE noRead{0,0};check(r->Map(0,&noRead,&p),"upload Map");
-        size_t bytes=data.size()*sizeof(float);std::memcpy(p,data.data(),bytes);D3D12_RANGE written{0,bytes};r->Unmap(0,&written);
+        size_t bytes=data.size()*sizeof(T);std::memcpy(p,data.data(),bytes);D3D12_RANGE written{0,bytes};r->Unmap(0,&written);
     }
     template<typename T> void read(ID3D12Resource* r,T* out,size_t count){
         void* p=nullptr;D3D12_RANGE range{0,count*sizeof(T)};check(r->Map(0,&range,&p),"readback Map");
@@ -246,20 +246,22 @@ struct Engine {
         }
         return {std::move(inside),wall,0,gpu};
     }
-    void digits(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,Clock::time_point start,
+    void digits(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<uint32_t>& q,const std::vector<float>& x,unsigned rows,unsigned rounds,Clock::time_point start,
         const std::function<void(double)>& ready,
         const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
         const std::function<void(const RemoteResult&)>& result){
-        UINT64 xb=UINT64(x.size())*4,wb=UINT64(w.size())*4,ob=UINT64(rows)*10*4;
+        UINT64 xb=UINT64(x.size())*4,wb=UINT64(w.size())*4,ob=UINT64(rows)*10*4,qb=UINT64(q.size())*4;
         auto ux=buffer(xb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         auto uw=buffer(wb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto uq=buffer(qb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto dq=buffer(qb,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
         auto dx=buffer(xb,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
         auto dw=buffer(wb,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
         auto out=buffer(ob,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         auto rb=buffer(ob,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
-        auto h1=buffer(UINT64(rows)*512*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        auto h2=buffer(UINT64(rows)*512*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        upload(ux.Get(),x);upload(uw.Get(),w);
+        auto h1=buffer(UINT64(rows)*1024*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto h2=buffer(UINT64(rows)*1024*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        upload(ux.Get(),x);upload(uw.Get(),w);upload(uq.Get(),q);
         D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ComPtr<ID3D12PipelineState> pipelines[5];
         for(unsigned j=0;j<5;++j){
             ps.CS={shader[j].data(),shader[j].size()};
@@ -269,7 +271,8 @@ struct Engine {
         D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
         bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
         if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
-        begin();list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,xb);list->CopyBufferRegion(dw.Get(),0,uw.Get(),0,wb);
+        begin();list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,xb);list->CopyBufferRegion(dw.Get(),0,uw.Get(),0,wb);list->CopyBufferRegion(dq.Get(),0,uq.Get(),0,qb);
+        transition(dq.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(dx.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         transition(dw.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         submit();ready(std::chrono::duration<double>(Clock::now()-start).count());
@@ -279,20 +282,20 @@ struct Engine {
             if(!n||first>=rows||n>rows-first)throw std::invalid_argument("Digits MLP range");
             auto t=Clock::now();
             begin();list->SetComputeRootSignature(root.Get());
-            list->SetComputeRootShaderResourceView(1,dw->GetGPUVirtualAddress());
             list->SetComputeRoot32BitConstant(3,(n<<16)|first,0);
             if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
             auto layer=[&](unsigned j,ID3D12Resource* input,ID3D12Resource* output,unsigned cols){
                 unsigned index=(kernel&&j<2)?j+3:j;
-                unsigned tile=(kernel&&j<2)?32:16;
+                unsigned tile=j<2?32:16;
+                list->SetComputeRootShaderResourceView(1,(kernel&&j<2)?dq->GetGPUVirtualAddress():dw->GetGPUVirtualAddress());
                 list->SetPipelineState(pipelines[index].Get());
                 list->SetComputeRootShaderResourceView(0,input->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(2,output->GetGPUVirtualAddress());
                 list->Dispatch((cols+tile-1)/tile,(n+tile-1)/tile,1);
             };
-            layer(0,dx.Get(),h1.Get(),512);
+            layer(0,dx.Get(),h1.Get(),1024);
             transition(h1.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            layer(1,h1.Get(),h2.Get(),512);
+            layer(1,h1.Get(),h2.Get(),1024);
             transition(h1.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             transition(h2.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             layer(2,h2.Get(),out.Get(),10);
@@ -440,15 +443,22 @@ void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
     }
 }
 
-void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,
+void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<uint32_t>& q,const std::vector<float>& x,unsigned rows,unsigned rounds,
     const std::function<void(double)>& ready,
     const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
     const std::function<void(const RemoteResult&)>& result){
-    if(shader.size()!=5||std::any_of(shader.begin(),shader.end(),[](const std::vector<uint8_t>& s){return s.empty();})||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=301066||x.size()!=size_t(rows)*64)
+    if(shader.size()!=5||std::any_of(shader.begin(),shader.end(),[](const std::vector<uint8_t>& s){return s.empty();})||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=1126410||q.size()!=282624||x.size()!=size_t(rows)*64)
         throw std::invalid_argument("Digits MLP shape");
     for(float v:w)if(!std::isfinite(v)||std::abs(v)>100.0f)throw std::invalid_argument("Invalid MLP weight");
     for(float v:x)if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Invalid MLP input");
-    auto start=Clock::now();Engine e(monteDevice());e.digits(shader,w,x,rows,rounds,start,ready,receive,result);
+    for(unsigned base:{16384u,280576u}){
+        for(unsigned j=0;j<2048;++j){
+            float v=0;std::memcpy(&v,&q[base+j],4);
+            if(!std::isfinite(v)||std::abs(v)>100.0f||(j<1024&&v<=0))
+                throw std::invalid_argument("Invalid INT8 scale/bias");
+        }
+    }
+    auto start=Clock::now();Engine e(monteDevice());e.digits(shader,w,q,x,rows,rounds,start,ready,receive,result);
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){

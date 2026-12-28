@@ -1,4 +1,4 @@
-// Fixed 64->512 and 512->512 FP32 dense/ReLU layers.
+// Fixed 64->1024 and 1024->1024 FP32 dense/ReLU layers.
 // 32x32 output tile, 16 values per lane, output-major weights.
 // Third (10-output) layer retains the original 16x16 kernel.
 StructuredBuffer<float> Inputs : register(t0);
@@ -37,13 +37,13 @@ void dense(uint3 group,uint3 lane,uint K,uint W,uint BIAS,bool first) {
     [unroll] for(uint c=0;c<4;++c){
         uint cc=col+c*8;
         float bias=Weights[BIAS+cc];
-        if(row<count) Outputs[row*512+cc]=max(0.0f,s0[c]+bias);
-        if(row+8<count) Outputs[(row+8)*512+cc]=max(0.0f,s1[c]+bias);
-        if(row+16<count) Outputs[(row+16)*512+cc]=max(0.0f,s2[c]+bias);
-        if(row+24<count) Outputs[(row+24)*512+cc]=max(0.0f,s3[c]+bias);
+        if(row<count) Outputs[row*1024+cc]=max(0.0f,s0[c]+bias);
+        if(row+8<count) Outputs[(row+8)*1024+cc]=max(0.0f,s1[c]+bias);
+        if(row+16<count) Outputs[(row+16)*1024+cc]=max(0.0f,s2[c]+bias);
+        if(row+24<count) Outputs[(row+24)*1024+cc]=max(0.0f,s3[c]+bias);
     }
 }
 [numthreads(8,8,1)]
-void layer1(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,64,0,32768,true);}
+void layer1(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,64,0,65536,true);}
 [numthreads(8,8,1)]
-void layer2(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,512,33280,295424,false);}
+void layer2(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,1024,66560,1115136,false);}

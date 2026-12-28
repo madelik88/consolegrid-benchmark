@@ -13,9 +13,9 @@ class DigitsTests(unittest.TestCase):
         def scalar(v,k,n,w,b,relu):
             out=[float(b[i])+sum(float(v[j])*float(w[i*k+j]) for j in range(k)) for i in range(n)]
             return [max(0.,q) for q in out] if relu else out
-        h=scalar(x[0],64,512,w[:32768],w[32768:33280],True)
-        h=scalar(h,512,512,w[33280:295424],w[295424:295936],True)
-        out=np.array([scalar(h,512,10,w[295936:301056],w[301056:],False)],dtype=np.float32)
+        h=scalar(x[0],64,1024,w[:65536],w[65536:66560],True)
+        h=scalar(h,1024,1024,w[66560:1115136],w[1115136:1116160],True)
+        out=np.array([scalar(h,1024,10,w[1116160:1126400],w[1126400:],False)],dtype=np.float32)
         d.verify(out,logits[:1])
 
     def test_invalid_result(self):
@@ -40,36 +40,70 @@ class DigitsTests(unittest.TestCase):
         self.assertEqual(set(loads),{(r,k) for r in range(32) for k in range(16)})
         self.assertEqual(len(loads),512)
 
+    def test_packed_int8_layout(self):
+        w,x,y=d.load_model()
+        q,ref=d.quantize_hidden(w)
+        self.assertEqual(q.size,282624)
+        # Reconstruct independently from exact GPU byte/word offsets.
+        for start,k,scale,bias,ref_start in ((0,64,16384,17408,0),(18432,1024,280576,281600,66560)):
+            words=q[start:scale]
+            signed=words.view(np.int8).reshape(1024,k)
+            scales=q[scale:bias].view('<f4')
+            biases=q[bias:bias+1024].view('<f4')
+            self.assertTrue((scales>0).all())
+            np.testing.assert_array_equal((signed.astype('f4')*scales[:,None]).ravel(),ref[ref_start:ref_start+1024*k])
+            np.testing.assert_array_equal(biases,w[ref_start+1024*k:ref_start+1024*k+1024])
+            # Decode the HLSL unpack expression for a sample including negatives.
+            for pos in (0,1,2,3,1024*k-1):
+                u=(int(words[pos//4])>>((pos&3)*8))&255
+                self.assertEqual(u-(256 if u>=128 else 0),int(signed.ravel()[pos]))
+        np.testing.assert_array_equal(ref[1116160:],w[1116160:])
+        f=d.model(w)(x);g=d.model(ref)(x)
+        self.assertGreaterEqual(int((g.argmax(1)==y).sum()),340)
+        self.assertGreaterEqual(int((f.argmax(1)==g.argmax(1)).sum()),350)
+
+    def test_quantization_gate(self):
+        full={0:[(.02,.02,.02,.02,.02,0)],1:[(.01,.01,.01,.01,.01,0)]}
+        self.assertEqual(d.choose_kernel(full,False),(0,True))
+
+    def test_generic_dense_reference(self):
+        # 2->2->1, identity hidden transform and sum projection
+        w=np.array([1,0,0,1,0,0,1,1,0],dtype='f4')
+        x=np.array([[-1,3],[2,4]],dtype='f4')
+        np.testing.assert_array_equal(d.model(w,(2,2,1))(x),[[3],[6]])
+
     def test_session(self):
         w,x,y=d.load_model();x=x[:8];infer=d.model(w);expected=infer(x)
+        q,qref=d.quantize_hidden(w);qe=d.model(qref)(x)
         a,b=socket.socketpair();errors=[]
         def peer():
             try:
                 with b:
                     end=time.monotonic()+5
-                    b.sendall(b'CGI312345678')
+                    b.sendall(b'CGI412345678')
                     self.assertEqual(recv_exact(b,4,end),b'OKAY')
                     rows,rounds=struct.unpack('<II',recv_exact(b,8,end))
                     self.assertEqual((rows,rounds),(8,19))
                     self.assertEqual(recv_exact(b,d.WEIGHTS*4,end),w.tobytes())
+                    self.assertEqual(recv_exact(b,d.QWORDS*4,end),q.tobytes())
                     self.assertEqual(recv_exact(b,rows*64*4,end),x.tobytes())
                     b.sendall(struct.pack('<4sQ',b'IRD1',100))
                     for _ in range(rounds):
                         first,n,flags=struct.unpack('<III',recv_exact(b,12,end))
                         self.assertEqual(first,0)
                         self.assertIn(flags,range(4))
-                        v=expected[first:first+n]
+                        v=(qe if flags&1 else expected)[first:first+n]
                         compact=flags&2
                         data=v.argmax(axis=1).astype('u1').tobytes() if compact else v.astype('<f4').tobytes()
-                        b.sendall(d.HEADER.pack(b'CLS3' if compact else b'INF3',first,n,100,200,90-10*(flags&1))+data)
+                        b.sendall(d.HEADER.pack(b'CLS4' if compact else b'INF4',first,n,100,200,90-10*(flags&1))+data)
                         self.assertEqual(recv_exact(b,4,end),b'PASS')
             except BaseException as e:errors.append(e)
         t=threading.Thread(target=peer);t.start()
         with a:
             d.pair(a,'12345678')
-            result=d.session(a,w,x,infer,expected,3)
+            result=d.session(a,w,q,x,infer,expected,qe,3)
             self.assertEqual(len(result[7]),3)
-            self.assertEqual(result[3],1)
+            self.assertEqual(result[3],int(np.array_equal(qe.argmax(1),expected.argmax(1))))
             self.assertTrue(result[4])
             self.assertEqual(len(result[5]),4)
         t.join(6);self.assertFalse(t.is_alive());self.assertFalse(errors)

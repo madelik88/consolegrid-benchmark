@@ -16,7 +16,7 @@ void residentSession(const std::vector<uint8_t>& shader,unsigned n,unsigned laye
     const std::function<void(double)>& ready,
     const std::function<std::vector<float>(unsigned)>& receive,
     const std::function<void(unsigned,const RemoteResult&)>& result);
-void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,
+void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<uint32_t>& q,const std::vector<float>& x,unsigned rows,unsigned rounds,
     const std::function<void(double)>& ready,
     const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
     const std::function<void(const RemoteResult&)>& result);

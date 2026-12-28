@@ -1,4 +1,4 @@
-// Fixed 64->512->512->10 model; tiled GEMM with fused bias/ReLU.
+// Fixed 64->1024->1024->10 model; tiled GEMM with fused bias/ReLU.
 // Entry points specialize dimensions. Packed request: low16 input offset,
 // high16 row count. Intermediate buffers always start at row zero.
 StructuredBuffer<float> Inputs : register(t0);
@@ -30,8 +30,8 @@ void dense(uint3 group, uint3 lane, uint K, uint N, uint W, uint BIAS, bool firs
     }
 }
 [numthreads(16,16,1)]
-void layer1(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,64,512,0,32768,true,true);}
+void layer1(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,64,1024,0,65536,true,true);}
 [numthreads(16,16,1)]
-void layer2(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,512,512,33280,295424,false,true);}
+void layer2(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,1024,1024,66560,1115136,false,true);}
 [numthreads(16,16,1)]
-void layer3(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,512,10,295936,301056,false,false);}
+void layer3(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,1024,10,1116160,1126400,false,false);}
