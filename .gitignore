@@ -1,0 +1,9 @@
+build/
+dist/
+*.cso
+*.pfx
+*.cer
+*.user
+.vs/
+core_test
+.DS_Store
