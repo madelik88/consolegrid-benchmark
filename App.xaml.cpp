@@ -52,7 +52,7 @@ bool validCode(String^ value){
     return true;
 }
 std::wstring lanProbe(String^ host,String^ code,int mode){
-    const bool remote=mode!=0,resident=mode>=2,blocked=mode==3,session=mode==4,monte=mode==5;
+    const bool remote=mode!=0,resident=mode>=2,blocked=mode==3,session=mode==4,monte=mode==5||mode==6,montePersistent=mode==6;
     using namespace Windows::Networking;
     using namespace Windows::Networking::Sockets;
     using Clock=std::chrono::steady_clock;
@@ -98,7 +98,7 @@ std::wstring lanProbe(String^ host,String^ code,int mode){
         };
         phase="Pairing";
         auto hello=ref new Array<unsigned char>(12);
-        hello[0]='C';hello[1]='G';hello[2]=monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]='1';
+        hello[0]='C';hello[1]='G';hello[2]=monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]=montePersistent?'2':'1';
         for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
         send(hello);auto ack=receive(4);
         if(ack[0]=='B'&&ack[1]=='A'&&ack[2]=='D'){
@@ -106,6 +106,38 @@ std::wstring lanProbe(String^ host,String^ code,int mode){
             if(ack[3]=='C')throw std::runtime_error("One-time code incorrect");
         }
         if(ack[0]!='O'||ack[1]!='K'||ack[2]!='A'||ack[3]!='Y')throw std::runtime_error("Pairing rejected");
+
+        if(montePersistent){
+            phase="Monte session header";
+            auto h=receive(4);uint32_t rounds=0;std::memcpy(&rounds,h->Data,4);
+            if(rounds<1||rounds>32)throw std::runtime_error("Invalid Monte session rounds");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient Monte Carlo memory budget");
+            unsigned n=0,jobs=0;uint32_t seed=0;
+            uint64_t verified=0;
+            auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
+            cg::monteSession(shader(L"monte_carlo.cso"),rounds,
+                [&](unsigned& rn,unsigned& rj,uint32_t& rs){
+                    phase="Monte session request";auto req=receive(12);
+                    std::memcpy(&n,req->Data,4);std::memcpy(&jobs,req->Data+4,4);std::memcpy(&seed,req->Data+8,4);
+                    rn=n;rj=jobs;rs=seed;phase="Monte session GPU";
+                },
+                [&](const cg::MonteResult& r){
+                    uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
+                    if(!a||b<a||g>b)throw std::runtime_error("Invalid Monte session timing");
+                    phase="Monte session result";
+                    auto msg=ref new Array<unsigned char>(40u+4u*jobs);
+                    std::memcpy(msg->Data,"MC01",4);std::memcpy(msg->Data+4,&n,4);std::memcpy(msg->Data+8,&jobs,4);std::memcpy(msg->Data+12,&seed,4);
+                    std::memcpy(msg->Data+16,&a,8);std::memcpy(msg->Data+24,&b,8);std::memcpy(msg->Data+32,&g,8);
+                    std::memcpy(msg->Data+40,r.inside.data(),4u*jobs);send(msg);
+                    auto valid=receive(4);
+                    if(std::memcmp(valid->Data,"PASS",4)!=0)throw std::runtime_error("Monte session result not validated");
+                    verified+=jobs;
+                });
+            watchdog->Cancel();std::wostringstream o;
+            o<<L"Persistent Monte Carlo: PASS, "<<rounds<<L" batches, "<<verified<<L" remote counts validated.";
+            return o.str();
+        }
 
         if(monte){
             phase="Monte Carlo header";
@@ -256,7 +288,7 @@ App::App(){InitializeComponent();}
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^){
     auto panel=ref new StackPanel();
     panel->Margin=Thickness(48);
-    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.8.0 preview";title->FontSize=36;
+    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.9.0 preview";title->FontSize=36;
     title->TextWrapping=TextWrapping::Wrap;
     panel->Children->Append(title);
     auto subtitle=ref new TextBlock();subtitle->Text=L"CPU, memory and Direct3D compute | Press A on Run benchmark.";
@@ -281,6 +313,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     panel->Children->Append(sessionButton);
     monteButton=ref new Button();monteButton->Content=L"Run Monte Carlo GPU";monteButton->Click+=ref new RoutedEventHandler(this,&App::RunMonte);
     panel->Children->Append(monteButton);
+    montePersistentButton=ref new Button();montePersistentButton->Content=L"Run persistent Monte Carlo";montePersistentButton->Click+=ref new RoutedEventHandler(this,&App::RunMontePersistent);
+    panel->Children->Append(montePersistentButton);
     lanOutput=ref new TextBlock();lanOutput->TextWrapping=TextWrapping::Wrap;panel->Children->Append(lanOutput);
     output=ref new TextBlock();output->Text=L"Ready. Keep this app in the foreground.";output->FontSize=20;
     output->IsTextSelectionEnabled=false;output->TextWrapping=TextWrapping::Wrap;output->Margin=Thickness(0,20,0,0);
@@ -291,10 +325,10 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     Window::Current->Activate();runButton->Focus(FocusState::Programmatic);
 }
 void App::Run(Object^,RoutedEventArgs^){
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this](Windows::Foundation::IAsyncAction^){
         std::wostringstream report;report<<std::fixed<<std::setprecision(3);
-        report<<L"ConsoleGrid Benchmark v0.8.0 preview | Release x64 | FP32\n";
+        report<<L"ConsoleGrid Benchmark v0.9.0 preview | Release x64 | FP32\n";
         try {
             auto usage=MemoryManager::AppMemoryUsage;auto limit=MemoryManager::AppMemoryUsageLimit;
             auto remaining=limit>usage?limit-usage:0;
@@ -339,7 +373,7 @@ void App::Run(Object^,RoutedEventArgs^){
         catch(...){report<<L"\nReport save failed";}
         auto finalText=ref new String(report.str().c_str());
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,finalText](){
-            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
+            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
         }));
     }));
 }
@@ -350,11 +384,12 @@ void App::RunResident(Object^,RoutedEventArgs^){StartNetwork(2);}
 void App::RunBlocked(Object^,RoutedEventArgs^){StartNetwork(3);}
 void App::RunSession(Object^,RoutedEventArgs^){StartNetwork(4);}
 void App::RunMonte(Object^,RoutedEventArgs^){StartNetwork(5);}
+void App::RunMontePersistent(Object^,RoutedEventArgs^){StartNetwork(6);}
 void App::StartNetwork(int mode){
     bool remote=mode!=0;
     auto host=hostBox->Text;auto code=codeBox->Password;
     if(!validPrivateHost(host)||!validCode(code)){lanOutput->Text=L"Enter the Mac private IPv4 and current eight-digit code.";return;}
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
     codeBox->Password=L"";lanOutput->Text=remote?L"Remote GPU job (up to 60 seconds)...":L"Connecting to Mac (up to 40 seconds)...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this,host,code,remote,mode](Windows::Foundation::IAsyncAction^){
         std::wstring result;
@@ -364,12 +399,13 @@ void App::StartNetwork(int mode){
         catch(...){result=remote?L"Remote GEMM failed: unknown error":L"LAN probe failed: unknown error";}
         auto content=ref new String(result.c_str());
         try{
-            auto f=create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(mode==5?L"monte-carlo-report.txt":(mode==4?L"persistent-report.txt":(mode==3?L"blocked-gemm-report.txt":(mode==2?L"resident-gemm-report.txt":(remote?L"remote-gemm-report.txt":L"lan-report.txt")))),CreationCollisionOption::ReplaceExisting)).get();
+            auto f=create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(mode==6?L"monte-session-report.txt":mode==5?L"monte-carlo-report.txt":(mode==4?L"persistent-report.txt":(mode==3?L"blocked-gemm-report.txt":(mode==2?L"resident-gemm-report.txt":(remote?L"remote-gemm-report.txt":L"lan-report.txt")))),CreationCollisionOption::ReplaceExisting)).get();
             create_task(FileIO::WriteTextAsync(f,content)).get();
         }catch(...){}
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,content](){
-            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
+            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
         }));
     }));
 }
 }
+
