@@ -205,13 +205,14 @@ struct Engine {
     ComPtr<ID3D12QueryHeap> monteQueries;
     UINT64 monteFreq=0;
     bool monteTimestamps=false;
-    MonteResult monte(const std::vector<uint8_t>& shader,unsigned samples,unsigned jobs,uint32_t seed){
+    MonteResult monte(const std::vector<uint8_t>& shader,unsigned samples,unsigned jobs,uint32_t seed,unsigned batches=1){
         if(shader.empty())throw std::invalid_argument("Monte Carlo shader missing");
+        unsigned totalJobs=jobs*batches;
         auto groups=samples/8192u;UINT64 bytes=UINT64(groups)*sizeof(uint32_t);
         if(!montePipeline){
             constexpr UINT64 capacity=8192u*sizeof(uint32_t);
             monteCounts=buffer(capacity,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-            monteReadback=buffer(capacity*8,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+            monteReadback=buffer(capacity*64,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
             D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
             check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&montePipeline)),"Monte Carlo pipeline");
             D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
@@ -223,8 +224,8 @@ struct Engine {
         begin();list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
         list->SetComputeRootUnorderedAccessView(2,counts->GetGPUVirtualAddress());
         if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
-        for(unsigned j=0;j<jobs;++j){
-            list->SetComputeRoot32BitConstant(3,seed+0x10000000u*j,0);
+        for(unsigned j=0;j<totalJobs;++j){
+            list->SetComputeRoot32BitConstant(3,seed+0x10000000u*(j%jobs),0);
             list->Dispatch(groups,1,1);
             transition(counts.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
             list->CopyBufferRegion(rb.Get(),bytes*j,counts.Get(),0,bytes);
@@ -233,9 +234,9 @@ struct Engine {
         if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
         double wall=submit(),gpu=0;
         if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
-        std::vector<uint32_t> blocks(size_t(groups)*jobs),inside(jobs);
+        std::vector<uint32_t> blocks(size_t(groups)*totalJobs),inside(totalJobs);
         read(rb.Get(),blocks.data(),blocks.size());
-        for(unsigned j=0;j<jobs;++j){
+        for(unsigned j=0;j<totalJobs;++j){
             uint64_t sum=0;
             for(unsigned g=0;g<groups;++g){
                 auto c=blocks[size_t(j)*groups+g];if(c>8192)throw std::runtime_error("Invalid Monte Carlo group count");sum+=c;
@@ -360,8 +361,8 @@ MonteResult monteCarlo(const std::vector<uint8_t>& shader,unsigned samples,unsig
 
 void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
     const std::function<void(unsigned&,unsigned&,uint32_t&)>& receive,
-    const std::function<void(const MonteResult&)>& result){
-    if(rounds<1||rounds>32)throw std::invalid_argument("Monte session rounds");
+    const std::function<void(const MonteResult&)>& result,unsigned batches){
+    if(rounds<1||rounds>32||batches<1||batches>8)throw std::invalid_argument("Monte session rounds");
     std::unique_ptr<Engine> engine;
     for(unsigned i=0;i<rounds;++i){
         unsigned samples=0,jobs=0;uint32_t seed=0;
@@ -370,7 +371,7 @@ void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
             throw std::invalid_argument("Monte session shape");
         auto start=Clock::now();
         if(!engine)engine.reset(new Engine(monteDevice()));
-        auto r=engine->monte(shader,samples,jobs,seed);
+        auto r=engine->monte(shader,samples,jobs,seed,batches);
         r.total=std::chrono::duration<double>(Clock::now()-start).count();
         result(r);
     }

@@ -14,12 +14,14 @@ private:
     Windows::UI::Xaml::Controls::Button^ sessionButton;
     Windows::UI::Xaml::Controls::Button^ monteButton;
     Windows::UI::Xaml::Controls::Button^ montePersistentButton;
+    Windows::UI::Xaml::Controls::Button^ monteGroupedButton;
     Windows::UI::Xaml::Controls::TextBox^ hostBox;
     Windows::UI::Xaml::Controls::PasswordBox^ codeBox;
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
     Windows::UI::Xaml::Controls::TextBlock^ output;
     Windows::UI::Core::CoreDispatcher^ dispatcher;
     void StartNetwork(int mode);
+    void RunMonteGrouped(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunMontePersistent(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunMonte(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunSession(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
