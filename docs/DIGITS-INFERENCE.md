@@ -1,48 +1,53 @@
-# ConsoleGrid 0.12.0: trained digits inference preview
+# ConsoleGrid 0.13.0: trained digits inference A/B preview
 
-Model: 64 normalized pixels -> 512 dense ReLU -> 512 dense ReLU -> 10 raw logits. 301,066
-trained FP32 parameters. No softmax needed for classification (argmax).
-Actual trained model, not repeated synthetic GEMM. Stratified split of
-sklearn load_digits (1,437 train, 360 held-out, split seed 42). Training
-uses sklearn 1.8.0 MLPClassifier, Adam, random state 42. The held-out
-FP32 NumPy reference classified 356/360 correctly (98.89%) in the development training run; CI retrains and checks the actual packaged model (results may vary slightly). This is a
-small image benchmark, not an LLM or generalization to arbitrary photos.
+The same architecture as v0.12: 64 normalized pixels -> 512 dense ReLU
+-> 512 dense ReLU -> 10 raw logits. 301,066 FP32 trained parameters.
+Train on 1,437 samples, test on 360 held-out, split seed 42. CI retrains the
+model and packages those exact tested weights; both A/B kernels use the same
+weights and inputs within one session.
 
-Dataset credit: E. Alpaydin and C. Kaynak (1998), Optical Recognition of
-Handwritten Digits, UCI Machine Learning Repository,
-https://doi.org/10.24432/C50P49, CC BY 4.0
-(https://creativecommons.org/licenses/by/4.0/).
-Data is the 1,797-image subset distributed by sklearn load_digits:
-https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_digits.html
-Bundled test pixels/labels are a stratified subset of that data; input
-pixels are normalized /16, and weights trained on the disjoint remainder.
-Dataset derivatives retain CC BY 4.0; project source remains MIT.
+Dataset: E. Alpaydin and C. Kaynak (1998), Optical Recognition of Handwritten
+Digits, UCI, https://doi.org/10.24432/C50P49, CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). The 1,797-image subset
+distributed by sklearn load_digits; pixels normalized /16.
+Project source MIT, dataset derivatives CC BY 4.0.
 
-On Mac in the extracted ZIP:
+## Mac
+
+In the extracted ZIP with NumPy installed:
 ```bash
-python3 -c "import numpy; print(numpy.__version__)"
-python3 digits_inference.py --bind 192.168.0.79 --copies 1 --remote-percent 75 --trials 7
+python3 digits_inference.py --bind 192.168.0.79 --copies 16 --trials 7
 ```
-If numpy is unavailable, install it in your Python environment first.
-Select **Run digits AI inference** and enter the generated code.
-To test throughput with repeated images, use --copies 8 (2,880 images
-per trial but 360 unique held-out images); repeated images are not extra
-accuracy samples. Test distinct sessions and try 25%, 50%, 75% remote.
-Accuracy, full-logit validation (atol=0.001, rtol=0.0001, exact argmax),
-remote setup, local, all-Xbox and hybrid times are reported. Three tiled rectangular GEMM shaders with fused bias and ReLU keep both hidden activations on GPU. Preload data
-and weights once into GPU memory, then request image ranges; every
-request returns all logits. Local baseline uses NumPy FP32 matmul.
-Both modes include output allocation and concurrent dispatch overhead;
-warm timings exclude setup and verification, but include network traffic.
-Application bytes reported explicitly. Cold-start and GPU timestamp
-reported separately. Tests use actual trained model and a simulated peer;
-real HLSL accuracy and throughput require console testing.
+Choose Run digits AI inference on Xbox and enter the generated code.
+The 5,760 images are 360 held-out images repeated 16 times, not additional
+independent accuracy samples.
 
-Protocol CGI2 + pairing; uint32 rows (1..8192), rounds (1..32), 301066 FP32
-weights, rows*64 FP32 pixels; IRD1 + uint64 setup microseconds;
-per request uint32 first,n, INF1 + first,n + three uint64 timings,
-n*10 FP32 logits, PASS or FAIL. Little endian. Unencrypted trusted LAN
-only, 60s socket watchdog, 15s GPU fence. No arbitrary foreign shaders.
-Training can be reproduced with train_digits.py and NumPy/scikit-learn.
+A/B: tiled 16x16 baseline vs register-blocked 32x32 / K16 / 4x4 outputs per
+lane in the first two layers. The ten-output third layer stays unchanged.
+Each returns full FP32 logits and must pass allclose (atol=0.001, rtol=0.0001)
+and exact argmax. Both kernels share model, input, and resident buffers.
+A/B selection uses median GPU timestamps if available, otherwise wall time.
+Compact mode sends only one uint8 predicted class per image after Xbox CPU
+argmax over GPU readback; it does not reduce GPU readback or provide logits.
+It is appropriate for classification, not a generic LLM output format.
+Calibrate 5/10/20/30% Xbox splits with two warm trials each, then measure the
+fastest tested nonzero split with fresh trials. Recommend Mac-only when the
+measured hybrid classification median does not beat the Mac classification
+baseline. This is a benchmark-based recommendation, not an automatic production
+router, and neither a speedup nor reproducibility is assumed.
+Compare against NumPy FP32 on Mac with matching output type and repeated
+before/after medians. Warm measurements include transport, output allocation
+and compact argmax; exclude pairing, upload, calibration and verification.
+One-time setup and first requests separately reported. All results checked.
+Only a resident dataset is measured; unseen-input streaming and LLM not tested.
 
-CI trains the model on Ubuntu, tests it, and transfers the same JSON to the Windows packaging job. For manual builds, run the training script first. The CGI2 protocol is intentionally incompatible with the v0.11.0 CGI1 helper. The model is a classifier, not an LLM; this version does not yet expose a general inference API.
+Protocol: CGI3 pairing, setup uint32 rows 1..8192, rounds 1..32,
+301066 float32 weights and rows*64 float32 pixels; IRD1 + uint64 setup us.
+Request first,n,flags (uint32 each). Bit 0 selects blocked layers, bit 1
+selects compact classes. Reply INF3 (full logits) or CLS3 (classes), first,n,
+three uint64 timings, then n*40 bytes FP32 logits or n bytes uint8 class IDs,
+then PASS/FAIL. Little endian, trusted local network only, no encryption.
+60s watchdog, 15s GPU fence. Incompatible with CGI2.
+CI trains using train_digits.py and tests on Ubuntu, then sends tested model
+JSON to Windows packaging job. Manual builds need to generate that JSON first.
+Hardware performance remains untested until console experiment.

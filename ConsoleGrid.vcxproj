@@ -70,6 +70,8 @@
     <None Include="digits_mlp.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="digits_layer2.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="digits_layer3.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked1.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked2.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="monte_carlo.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>
   </ItemGroup>

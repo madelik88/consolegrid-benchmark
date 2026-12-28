@@ -54,7 +54,7 @@ def verify(actual,expected):
 def pair(conn,code):
     end=time.monotonic()+10
     hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGI2':
+    if hello[:4]!=b'CGI3':
         send_exact(conn,b'BADM',end)
         raise PermissionError('Select Run digits AI inference on Xbox')
     if not hmac.compare_digest(hello[4:],code.encode('ascii')):
@@ -72,84 +72,135 @@ def setup(conn,w,x,rounds):
     if magic!=b'IRD1' or not 0<us<=40_000_000:raise ValueError('invalid setup reply')
     return time.perf_counter()-t,us/1e6,len(wb)+len(xb)+8
 
-def remote(conn,first,n):
-    if not 0<=first<8192 or not 1<=n<=8192-first:raise ValueError('invalid inference request')
+def remote(conn,first,n,kernel,compact):
+    if not 0<=first<8192 or not 1<=n<=8192-first or kernel not in (0,1):
+        raise ValueError('invalid inference request')
     end=time.monotonic()+45
     t=time.perf_counter()
-    send_exact(conn,struct.pack('<II',first,n),end)
+    send_exact(conn,struct.pack('<III',first,n,kernel+2*int(compact)),end)
     magic,f,r,dispatch,total,gpu=HEADER.unpack(recv_exact(conn,HEADER.size,end))
-    if (magic,f,r)!=(b'INF1',first,n) or not 0<dispatch<=total<=40_000_000 or gpu>total:
+    if (magic,f,r)!=(b'CLS3' if compact else b'INF3',first,n) or not 0<dispatch<=total<=40_000_000 or gpu>total:
         raise ValueError('invalid inference reply')
-    result=np.frombuffer(recv_exact(conn,n*10*4,end),dtype='<f4').reshape(n,10)
+    if compact:
+        result=np.frombuffer(recv_exact(conn,n,end),dtype='u1')
+    else:
+        result=np.frombuffer(recv_exact(conn,n*40,end),dtype='<f4').reshape(n,10)
     return result,time.perf_counter()-t,dispatch/1e6,total/1e6,gpu/1e6
 
+def verify_predictions(actual,expected):
+    if actual.shape!=expected.shape or not np.array_equal(actual,expected):
+        raise ValueError('classification mismatch')
+
 def baseline(infer,x,expected):
-    times=[]
-    for _ in range(7):
-        t=time.perf_counter();v=infer(x);times.append(time.perf_counter()-t)
-        verify(v,expected)
+    times={'logits':[],'classes':[]}
+    labels=expected.argmax(axis=1).astype('u1')
+    for i in range(7):
+        order=['logits','classes'] if i%2==0 else ['classes','logits']
+        for mode in order:
+            t=time.perf_counter()
+            v=infer(x)
+            if mode=='classes':v=v.argmax(axis=1).astype('u1')
+            times[mode].append(time.perf_counter()-t)
+            if mode=='classes':verify_predictions(v,labels)
+            else:verify(v,expected)
     return times
 
-def session(conn,w,x,infer,expected,remote_n,trials):
-    init=setup(conn,w,x,2+2*trials)
-    metrics={'xbox':[],'hybrid':[]}
+def median_metric(values,index):
+    return statistics.median(v[index] for v in values)
+
+def choose_kernel(full):
+    # A/B uses identical weights, inputs, full logits and resident buffers.
+    use_gpu=all(v[4]>0 for values in full.values() for v in values)
+    metric=4 if use_gpu else 0
+    return min(full,key=lambda k:median_metric(full[k],metric)),use_gpu
+
+def session(conn,w,x,infer,expected,trials):
+    init=setup(conn,w,x,10+3*trials)
+    labels=expected.argmax(axis=1).astype('u1')
+    full={0:[],1:[]}
+    calibration={}
+    measured=[]
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        def run(n):
+        def run(n,kernel,compact):
             t=time.perf_counter()
-            future=pool.submit(remote,conn,0,n)
+            future=pool.submit(remote,conn,0,n,kernel,compact)
             local=infer(x[n:]) if n<len(x) else None
+            if compact and local is not None:local=local.argmax(axis=1).astype('u1')
             gpu,rt,submit,total,gt=future.result()
             combined=np.concatenate((gpu,local),axis=0) if local is not None else gpu
             wall=time.perf_counter()-t
-            try:err=verify(combined,expected)
+            try:
+                if compact:verify_predictions(combined,labels);err=None
+                else:err=verify(combined,expected)
             except ValueError:
                 send_exact(conn,b'FAIL',time.monotonic()+5);raise
             send_exact(conn,b'PASS',time.monotonic()+5)
             return wall,rt,submit,total,gt,err
-        cold=run(len(x));run(remote_n)
+        cold=[run(len(x),k,False) for k in (0,1)]
         for i in range(trials):
-            order=[('xbox',len(x)),('hybrid',remote_n)]
-            if i%2:order.reverse()
-            for mode,n in order:metrics[mode].append(run(n))
-    return init,cold,metrics
+            for k in ((0,1) if i%2==0 else (1,0)):
+                full[k].append(run(len(x),k,False))
+        kernel,used_gpu=choose_kernel(full)
+        for percent in (5,10,20,30):
+            n=max(1,len(x)*percent//100)
+            calibration[percent]=[run(n,kernel,True) for _ in range(2)]
+        percent=min(calibration,key=lambda p:median_metric(calibration[p],0))
+        remote_n=max(1,len(x)*percent//100)
+        for _ in range(trials):measured.append(run(remote_n,kernel,True))
+    return init,cold,full,kernel,used_gpu,calibration,percent,measured
 
-def report(x,y,expected,before,after,remote_n,trials,results):
-    init,cold,metrics=results
-    base=statistics.median(before+after)
-    med=lambda values,i:statistics.median(v[i] for v in values)
+def report(x,y,expected,before,after,trials,results):
+    init,cold,full,kernel,used_gpu,calibration,percent,measured=results
+    base={mode:statistics.median(before[mode]+after[mode]) for mode in before}
     ms=lambda t:f'{1000*t:.3f}'
     accuracy=float(np.mean(expected[:len(y)].argmax(axis=1)==y))
-    lines=['ConsoleGrid v0.12.0 trained digits MLP: PASS',
-           'Model: 64 input -> 512 ReLU -> 512 ReLU -> 10 logits | 301,066 trained parameters | FP32',
+    names={0:'tiled v0.12',1:'register-blocked v0.13'}
+    n=max(1,len(x)*percent//100)
+    lines=['ConsoleGrid v0.13.0 trained digits MLP A/B: PASS',
+           'Model: 64 -> 512 ReLU -> 512 ReLU -> 10 logits | 301,066 trained parameters | FP32',
            f'Held-out accuracy: {accuracy*100:.2f}% ({int(round(accuracy*len(y)))}/{len(y)})',
            f'Images/trial: {len(x)} ({len(y)} held-out images repeated {len(x)//len(y)}x)',
            f'Mac local backend: NumPy {np.__version__} FP32 matmul + ReLU',
-           f'One-time model/data setup wall: {ms(init[0])} ms | Xbox setup: {ms(init[1])} ms | {init[2]} application bytes',
-           f'Cold all-Xbox request+result: {ms(cold[1])} ms',
-           f'All-Mac median (14 trials): {ms(base)} ms | {len(x)/base:,.0f} images/s',
-           f'All-Mac before/after median: {ms(statistics.median(before))} / {ms(statistics.median(after))} ms',
-           'All-Mac raw ms: '+', '.join(map(ms,before+after))]
-    for mode,n in [('xbox',len(x)),('hybrid',remote_n)]:
-        v=metrics[mode];wall=med(v,0);gt=med(v,4)
-        lines += [f'{mode.upper()} (Mac {len(x)-n}, Xbox {n}): {trials} warm trials',
-                  f'  End-to-end median: {ms(wall)} ms | {len(x)/wall:,.0f} images/s | speedup {base/wall:.4f}x',
-                  '  Raw wall ms: '+', '.join(ms(x[0]) for x in v),
-                  f'  Remote request+result median: {ms(med(v,1))} ms | GPU submit/wait: {ms(med(v,2))} ms',
-                  f'  GPU timestamp (three GPU layers): {ms(gt)} ms'+(f' | {n/gt:,.0f} GPU images/s' if gt else ' (unavailable)'),
-                  f'  Full logits max abs error: {max(x[5] for x in v):.6g}; predictions match',
-                  f'  Application bytes/request+reply: {8+HEADER.size+40*n} (excludes ACK/TCP)']
-    lines += ['Every full output validated, including both warmup requests.',
-              'Warm timing excludes initial model/images upload and final verification; includes request/result transport.',
+           f'One-time model/data setup wall: {ms(init[0])} ms | Xbox setup: {ms(init[1])} ms | {init[2]} application bytes']
+    for mode in ('logits','classes'):
+        lines += [f'All-Mac {mode} median (14 trials): {ms(base[mode])} ms | {len(x)/base[mode]:,.0f} images/s',
+                  f'  Before/after medians: {ms(statistics.median(before[mode]))} / {ms(statistics.median(after[mode]))} ms',
+                  '  Raw ms: '+', '.join(map(ms,before[mode]+after[mode]))]
+    for k in (0,1):
+        v=full[k];wall=median_metric(v,0);gt=median_metric(v,4)
+        lines += [f'All-Xbox {names[k]} (full logits, {trials} warm trials):',
+                  f'  End-to-end median: {ms(wall)} ms | {len(x)/wall:,.0f} images/s',
+                  f'  GPU timestamp: {ms(gt)} ms'+(f' | {len(x)/gt:,.0f} images/s' if gt else ' (unavailable)'),
+                  f'  GPU submit/wait median: {ms(median_metric(v,2))} ms | first request: {ms(cold[k][0])} ms',
+                  '  Raw wall ms: '+', '.join(ms(t[0]) for t in v),
+                  f'  Full logits max abs error: {max(t[5] for t in v):.6g}; predictions match']
+    if all(t[4]>0 for v in full.values() for t in v):
+        lines += [f'GPU kernel speedup (tiled / blocked): {median_metric(full[0],4)/median_metric(full[1],4):.4f}x']
+    lines += [f'Selected kernel: {names[kernel]} (median GPU timestamp)' if used_gpu else f'Selected kernel: {names[kernel]} (median wall time)',
+              'Compact hybrid calibration (2 trials/split; excluded from measured hybrid):']
+    for p,v in calibration.items():
+        lines.append(f'  Xbox {p}%: '+', '.join(ms(t[0]) for t in v)+' ms')
+    wall=median_metric(measured,0);gt=median_metric(measured,4)
+    compact_bytes=12+HEADER.size+n;full_bytes=12+HEADER.size+40*n
+    lines += [f'Best tested nonzero split: Mac {len(x)-n}, Xbox {n} ({percent}%)',
+              f'Compact hybrid median ({trials} fresh warm trials): {ms(wall)} ms | {len(x)/wall:,.0f} images/s',
+              '  Raw wall ms: '+', '.join(ms(t[0]) for t in measured),
+              f'  Remote request+result: {ms(median_metric(measured,1))} ms | GPU submit/wait: {ms(median_metric(measured,2))} ms | GPU timestamp: {ms(gt)} ms',
+              f'  Speedup vs classification-only Mac: {base["classes"]/wall:.4f}x',
+              f'  Application bytes/request+reply: {compact_bytes} vs {full_bytes} for full logits at same split ({100*(1-compact_bytes/full_bytes):.2f}% fewer)',
+              '  Compact mode returns exact uint8 class IDs, not logits; argmax on Xbox CPU after GPU readback.',
+              'Recommended measured route: '+('hybrid (warm)' if wall<base['classes'] else 'Mac only (no measured hybrid advantage)'),
+              'Full-logit A/B validates every image; compact requests validate all predicted classes.',
+              'Warm timing excludes initial upload, pair, calibration and output verification; includes request/result transport.',
               'Resident dataset benchmark; streaming unseen inputs and LLM inference not measured.',
-              'Repeat independently; repeated test images are not extra independent accuracy samples.']
+              'Repeat entire session independently; repeated images are not extra independent accuracy samples.']
     return '\n'.join(lines)+'\n'
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--bind',required=True)
-    p.add_argument('--copies',type=int,choices=range(1,17),default=1)
-    p.add_argument('--remote-percent',type=int,choices=(25,50,75),default=75)
-    p.add_argument('--trials',type=int,choices=range(3,16),default=7)
+    p.add_argument('--copies',type=int,choices=range(1,17),default=16)
+    p.add_argument('--trials',type=int,choices=range(3,8),default=7)
     a=p.parse_args()
     try:
         if sys.byteorder!='little':raise ValueError('little-endian host required')
@@ -165,10 +216,9 @@ def main():
             conn,peer=listener.accept()
             with conn:
                 private_ipv4(peer[0]);conn.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1);pair(conn,code)
-                remote_n=len(x)*a.remote_percent//100
-                results=session(conn,w,x,infer,expected,remote_n,a.trials)
+                results=session(conn,w,x,infer,expected,a.trials)
         after=baseline(infer,x,expected)
-        output=report(x,y,expected,before,after,remote_n,a.trials,results)
+        output=report(x,y,expected,before,after,a.trials,results)
         print(output,end='');Path('digits-inference-report.txt').write_text(output,encoding='utf-8')
     except (OSError,ValueError,RuntimeError) as exc:print(f'FAIL: {exc}');return 1
     except KeyboardInterrupt:return 130

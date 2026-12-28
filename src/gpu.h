@@ -18,7 +18,7 @@ void residentSession(const std::vector<uint8_t>& shader,unsigned n,unsigned laye
     const std::function<void(unsigned,const RemoteResult&)>& result);
 void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,
     const std::function<void(double)>& ready,
-    const std::function<void(unsigned&,unsigned&)>& receive,
+    const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
     const std::function<void(const RemoteResult&)>& result);
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b);
 std::wstring gpuReport(const std::vector<uint8_t>& matmul, const std::vector<uint8_t>& add);

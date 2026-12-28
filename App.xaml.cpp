@@ -98,7 +98,7 @@ std::wstring lanProbe(String^ host,String^ code,int mode){
         };
         phase="Pairing";
         auto hello=ref new Array<unsigned char>(12);
-        hello[0]='C';hello[1]='G';hello[2]=digits?'I':monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]=monteGrouped?'3':((montePersistent||digits)?'2':'1');
+        hello[0]='C';hello[1]='G';hello[2]=digits?'I':monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]=(monteGrouped||digits)?'3':(montePersistent?'2':'1');
         for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
         send(hello);auto ack=receive(4);
         if(ack[0]=='B'&&ack[1]=='A'&&ack[2]=='D'){
@@ -116,27 +116,39 @@ std::wstring lanProbe(String^ host,String^ code,int mode){
             phase="Digits model and images";std::vector<float> w(301066),x(size_t(rows)*64);
             {auto data=receive(301066u*4);std::memcpy(w.data(),data->Data,301066u*4);}
             {auto data=receive(rows*64u*4);std::memcpy(x.data(),data->Data,rows*64u*4);}
-            uint32_t first=0,n=0;uint64_t verified=0;
+            uint32_t first=0,n=0,flags=0;uint64_t verified=0;
             auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
-            cg::digitsSession({shader(L"digits_mlp.cso"),shader(L"digits_layer2.cso"),shader(L"digits_layer3.cso")},w,x,rows,rounds,
+            cg::digitsSession({shader(L"digits_mlp.cso"),shader(L"digits_layer2.cso"),shader(L"digits_layer3.cso"),shader(L"digits_blocked1.cso"),shader(L"digits_blocked2.cso")},w,x,rows,rounds,
                 [&](double seconds){
                     auto msg=ref new Array<unsigned char>(12);uint64_t t=us(seconds);
                     std::memcpy(msg->Data,"IRD1",4);std::memcpy(msg->Data+4,&t,8);send(msg);
                 },
-                [&](unsigned& rf,unsigned& rn){
-                    phase="Digits inference request";auto req=receive(8);
-                    std::memcpy(&first,req->Data,4);std::memcpy(&n,req->Data+4,4);rf=first;rn=n;
+                [&](unsigned& rf,unsigned& rn,unsigned& kernel){
+                    phase="Digits inference request";auto req=receive(12);
+                    std::memcpy(&first,req->Data,4);std::memcpy(&n,req->Data+4,4);std::memcpy(&flags,req->Data+8,4);
+                    if(flags>3)throw std::runtime_error("Invalid digits flags");
+                    rf=first;rn=n;kernel=flags&1u;
                     phase="Digits GPU inference";
                 },
                 [&](const cg::RemoteResult& r){
                     uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
                     if(!a||b<a||g>b)throw std::runtime_error("Invalid MLP timing");
                     phase="Digits logits";auto msg=ref new Array<unsigned char>(36);
-                    std::memcpy(msg->Data,"INF1",4);std::memcpy(msg->Data+4,&first,4);std::memcpy(msg->Data+8,&n,4);
+                    std::memcpy(msg->Data,(flags&2u)?"CLS3":"INF3",4);std::memcpy(msg->Data+4,&first,4);std::memcpy(msg->Data+8,&n,4);
                     std::memcpy(msg->Data+12,&a,8);std::memcpy(msg->Data+20,&b,8);std::memcpy(msg->Data+28,&g,8);send(msg);
-                    auto data=ref new Array<unsigned char>(n*10u*4);std::memcpy(data->Data,r.output.data(),n*10u*4);send(data);
+                    if(flags&2u){
+                        auto data=ref new Array<unsigned char>(n);
+                        for(unsigned row=0;row<n;++row){
+                            unsigned best=0;
+                            for(unsigned c=1;c<10;++c)if(r.output[row*10+c]>r.output[row*10+best])best=c;
+                            data[row]=static_cast<unsigned char>(best);
+                        }
+                        send(data);
+                    }else{
+                        auto data=ref new Array<unsigned char>(n*10u*4);std::memcpy(data->Data,r.output.data(),n*10u*4);send(data);
+                    }
                     auto valid=receive(4);
-                    if(std::memcmp(valid->Data,"PASS",4)!=0)throw std::runtime_error("MLP logits not validated");verified+=n;
+                    if(std::memcmp(valid->Data,"PASS",4)!=0)throw std::runtime_error("MLP result not validated");verified+=n;
                 });
             watchdog->Cancel();std::wostringstream o;
             o<<L"Digits MLP inference: PASS, "<<verified<<L" image outputs validated across "<<rounds<<L" requests.";
@@ -326,7 +338,7 @@ App::App(){InitializeComponent();}
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^){
     auto panel=ref new StackPanel();
     panel->Margin=Thickness(48);
-    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.12.0 preview";title->FontSize=36;
+    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.13.0 preview";title->FontSize=36;
     title->TextWrapping=TextWrapping::Wrap;
     panel->Children->Append(title);
     auto subtitle=ref new TextBlock();subtitle->Text=L"CPU, memory and Direct3D compute | Press A on Run benchmark.";
@@ -370,7 +382,7 @@ void App::Run(Object^,RoutedEventArgs^){
     runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this](Windows::Foundation::IAsyncAction^){
         std::wostringstream report;report<<std::fixed<<std::setprecision(3);
-        report<<L"ConsoleGrid Benchmark v0.12.0 preview | Release x64 | FP32\n";
+        report<<L"ConsoleGrid Benchmark v0.13.0 preview | Release x64 | FP32\n";
         try {
             auto usage=MemoryManager::AppMemoryUsage;auto limit=MemoryManager::AppMemoryUsageLimit;
             auto remaining=limit>usage?limit-usage:0;

@@ -248,7 +248,7 @@ struct Engine {
     }
     void digits(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,Clock::time_point start,
         const std::function<void(double)>& ready,
-        const std::function<void(unsigned&,unsigned&)>& receive,
+        const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
         const std::function<void(const RemoteResult&)>& result){
         UINT64 xb=UINT64(x.size())*4,wb=UINT64(w.size())*4,ob=UINT64(rows)*10*4;
         auto ux=buffer(xb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -260,8 +260,8 @@ struct Engine {
         auto h1=buffer(UINT64(rows)*512*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         auto h2=buffer(UINT64(rows)*512*4,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         upload(ux.Get(),x);upload(uw.Get(),w);
-        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ComPtr<ID3D12PipelineState> pipelines[3];
-        for(unsigned j=0;j<3;++j){
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ComPtr<ID3D12PipelineState> pipelines[5];
+        for(unsigned j=0;j<5;++j){
             ps.CS={shader[j].data(),shader[j].size()};
             check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipelines[j])),"Digits MLP pipeline");
         }
@@ -274,7 +274,8 @@ struct Engine {
         transition(dw.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         submit();ready(std::chrono::duration<double>(Clock::now()-start).count());
         for(unsigned i=0;i<rounds;++i){
-            unsigned first=0,n=0;receive(first,n);
+            unsigned first=0,n=0,kernel=0;receive(first,n,kernel);
+            if(kernel>1)throw std::invalid_argument("Digits MLP kernel");
             if(!n||first>=rows||n>rows-first)throw std::invalid_argument("Digits MLP range");
             auto t=Clock::now();
             begin();list->SetComputeRootSignature(root.Get());
@@ -282,10 +283,12 @@ struct Engine {
             list->SetComputeRoot32BitConstant(3,(n<<16)|first,0);
             if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
             auto layer=[&](unsigned j,ID3D12Resource* input,ID3D12Resource* output,unsigned cols){
-                list->SetPipelineState(pipelines[j].Get());
+                unsigned index=(kernel&&j<2)?j+3:j;
+                unsigned tile=(kernel&&j<2)?32:16;
+                list->SetPipelineState(pipelines[index].Get());
                 list->SetComputeRootShaderResourceView(0,input->GetGPUVirtualAddress());
                 list->SetComputeRootUnorderedAccessView(2,output->GetGPUVirtualAddress());
-                list->Dispatch((cols+15)/16,(n+15)/16,1);
+                list->Dispatch((cols+tile-1)/tile,(n+tile-1)/tile,1);
             };
             layer(0,dx.Get(),h1.Get(),512);
             transition(h1.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -439,9 +442,9 @@ void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
 
 void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,
     const std::function<void(double)>& ready,
-    const std::function<void(unsigned&,unsigned&)>& receive,
+    const std::function<void(unsigned&,unsigned&,unsigned&)>& receive,
     const std::function<void(const RemoteResult&)>& result){
-    if(shader.size()!=3||shader[0].empty()||shader[1].empty()||shader[2].empty()||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=301066||x.size()!=size_t(rows)*64)
+    if(shader.size()!=5||std::any_of(shader.begin(),shader.end(),[](const std::vector<uint8_t>& s){return s.empty();})||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=301066||x.size()!=size_t(rows)*64)
         throw std::invalid_argument("Digits MLP shape");
     for(float v:w)if(!std::isfinite(v)||std::abs(v)>100.0f)throw std::invalid_argument("Invalid MLP weight");
     for(float v:x)if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Invalid MLP input");
