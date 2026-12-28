@@ -135,6 +135,70 @@ struct Engine {
         std::vector<float> output(x.size());read(rb.Get(),output.data(),output.size());
         return {std::move(output),wall,0,gpuSeconds};
     }
+    void session(const std::vector<uint8_t>& shader,const std::vector<float>& w,unsigned n,unsigned layers,unsigned jobs,Clock::time_point start,
+        const std::function<void(double)>& ready,
+        const std::function<std::vector<float>(unsigned)>& receive,
+        const std::function<void(unsigned,const RemoteResult&)>& result){
+        if(shader.empty())throw std::invalid_argument("Session shader missing");
+        auto bytes=UINT64(w.size())*sizeof(float);
+        auto ux=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto uw=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto ping=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto pong=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto weight=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON);
+        auto rb=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Session pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload(uw.Get(),w);
+        begin();list->CopyBufferRegion(weight.Get(),0,uw.Get(),0,bytes);submit();
+        // Wait for the upload before releasing its staging buffer. Default buffers
+        // decay to COMMON after each completed ExecuteCommandLists submission.
+        uw.Reset();
+        ready(std::chrono::duration<double>(Clock::now()-start).count());
+        for(unsigned j=0;j<jobs;++j){
+            auto x=receive(j);
+            auto jobStart=Clock::now();
+            if(x.size()!=w.size())throw std::invalid_argument("Session input shape");
+            for(float v:x)if(!std::isfinite(v)||std::abs(v)>8.0f)throw std::invalid_argument("Session input value");
+            upload(ux.Get(),x);
+            begin();
+            list->CopyBufferRegion(ping.Get(),0,ux.Get(),0,bytes);
+            transition(ping.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            transition(pong.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+            list->SetComputeRootShaderResourceView(1,weight->GetGPUVirtualAddress());
+            list->SetComputeRoot32BitConstant(3,n,0);
+            auto src=ping.Get();auto dst=pong.Get();
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+            for(unsigned k=0;k<layers;++k){
+                list->SetComputeRootShaderResourceView(0,src->GetGPUVirtualAddress());
+                list->SetComputeRootUnorderedAccessView(2,dst->GetGPUVirtualAddress());
+                list->Dispatch((n+31)/32,(n+31)/32,1);
+                if(k+1<layers){
+                    transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    transition(src,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    std::swap(src,dst);
+                }
+            }
+            uav(dst);
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);
+            transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(rb.Get(),0,dst,0,bytes);
+            if(timestamps)list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);
+            auto wall=submit(); // fence ensures allocator, buffers and queries can be reused
+            double gpu=0;
+            if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
+            std::vector<float> output(x.size());read(rb.Get(),output.data(),output.size());
+            for(float v:output)if(!std::isfinite(v)||v<0)throw std::runtime_error("Invalid session output");
+            auto total=std::chrono::duration<double>(Clock::now()-jobStart).count();
+            result(j,RemoteResult{std::move(output),wall,total,gpu});
+        }
+    }
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -202,6 +266,31 @@ RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned l
     r.total=std::chrono::duration<double>(Clock::now()-start).count();
     for(float a:r.output)if(!std::isfinite(a)||a<0)throw std::runtime_error("Invalid resident output");
     return r;
+}
+
+void residentSession(const std::vector<uint8_t>& shader,unsigned n,unsigned layers,const std::vector<float>& w,unsigned jobs,
+    const std::function<void(double)>& ready,
+    const std::function<std::vector<float>(unsigned)>& receive,
+    const std::function<void(unsigned,const RemoteResult&)>& result){
+    if((n!=128&&n!=256&&n!=512&&n!=1024)||(layers!=1&&layers!=4&&layers!=8&&layers!=16&&layers!=32)||jobs<1||jobs>8||w.size()!=size_t(n)*n)
+        throw std::invalid_argument("Session shape");
+    auto start=Clock::now();
+    for(unsigned i=0;i<n;++i){
+        double row=0,col=0;
+        for(unsigned j=0;j<n;++j){
+            float v=w[size_t(i)*n+j];
+            if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Session weight value");
+            row+=v;col+=w[size_t(j)*n+i];
+        }
+        if(row>1.001||col>1.001)throw std::invalid_argument("Session weight sum");
+    }
+    ComPtr<ID3D12Device> d;check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)),"Session D3D12CreateDevice");
+    ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"Session DXGI factory");
+    check(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)),"Session adapter");
+    check(adapter->GetDesc1(&desc),"Session adapter description");
+    if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
+    Engine e(d);e.session(shader,w,n,layers,jobs,start,ready,receive,result);
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){

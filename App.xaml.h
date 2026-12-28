@@ -11,12 +11,14 @@ private:
     Windows::UI::Xaml::Controls::Button^ remoteButton;
     Windows::UI::Xaml::Controls::Button^ residentButton;
     Windows::UI::Xaml::Controls::Button^ blockedButton;
+    Windows::UI::Xaml::Controls::Button^ sessionButton;
     Windows::UI::Xaml::Controls::TextBox^ hostBox;
     Windows::UI::Xaml::Controls::PasswordBox^ codeBox;
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
     Windows::UI::Xaml::Controls::TextBlock^ output;
     Windows::UI::Core::CoreDispatcher^ dispatcher;
     void StartNetwork(int mode);
+    void RunSession(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunBlocked(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunResident(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunRemote(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
