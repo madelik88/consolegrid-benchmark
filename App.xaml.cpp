@@ -8,6 +8,8 @@
 #include <vector>
 #include <cstdint>
 #include <stdexcept>
+#include <chrono>
+#include <cstring>
 using namespace Platform;
 using namespace concurrency;
 using namespace Windows::ApplicationModel;
@@ -30,13 +32,313 @@ std::vector<uint8_t> shader(String^ name){
     return std::vector<uint8_t>(arr->Data,arr->Data+arr->Length);
 }
 std::wstring werror(const char* x){std::string s(x);return std::wstring(s.begin(),s.end());}
+
+bool validPrivateHost(String^ value){
+    std::wstring s(value->Data());
+    if(s.empty()||s.size()>15)return false;
+    unsigned octets[4]={};unsigned part=0,digits=0;
+    for(wchar_t c:s){
+        if(c==L'.'){if(!digits||part==3)return false;++part;digits=0;continue;}
+        if(c<L'0'||c>L'9'||++digits>3)return false;
+        octets[part]=octets[part]*10+unsigned(c-L'0');
+        if(octets[part]>255)return false;
+    }
+    if(part!=3||!digits)return false;
+    return octets[0]==10||(octets[0]==172&&octets[1]>=16&&octets[1]<=31)||(octets[0]==192&&octets[1]==168);
+}
+bool validCode(String^ value){
+    if(value->Length()!=8)return false;
+    for(wchar_t c:std::wstring(value->Data()))if(c<L'0'||c>L'9')return false;
+    return true;
+}
+std::wstring lanProbe(String^ host,String^ code,int mode){
+    const bool remote=mode!=0,resident=mode>=2,blocked=mode==3,session=mode==4,monte=mode>=5&&mode<=7,montePersistent=mode==6||mode==7,monteGrouped=mode==7,digits=mode==8;
+    using namespace Windows::Networking;
+    using namespace Windows::Networking::Sockets;
+    using Clock=std::chrono::steady_clock;
+    if(!validPrivateHost(host)||!validCode(code))throw std::invalid_argument("Enter a private IPv4 address and eight digits.");
+    auto socket=ref new StreamSocket();
+    socket->Control->NoDelay=true;
+    Windows::Foundation::TimeSpan deadline;deadline.Duration=remote?600000000LL:400000000LL;
+    auto watchdog=ThreadPoolTimer::CreateTimer(ref new TimerElapsedHandler([socket](ThreadPoolTimer^){
+        try{delete socket;}catch(...){}
+    }),deadline);
+    const char* phase="TCP connect";
+    try{
+        auto start=Clock::now();
+        create_task(socket->ConnectAsync(ref new HostName(host),L"38421")).get();
+        auto connectMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        auto writer=ref new DataWriter(socket->OutputStream);
+        auto reader=ref new DataReader(socket->InputStream);
+        reader->InputStreamOptions=InputStreamOptions::Partial;
+        auto send=[writer](Array<unsigned char>^ bytes){
+            unsigned offset=0;
+            while(offset<bytes->Length){
+                unsigned n=std::min(65536u,bytes->Length-offset);
+                auto chunk=ref new Array<unsigned char>(n);
+                std::memcpy(chunk->Data,bytes->Data+offset,n);
+                writer->WriteBytes(chunk);
+                if(create_task(writer->StoreAsync()).get()!=n)throw std::runtime_error("Incomplete send");
+                offset+=n;
+            }
+        };
+        auto receive=[reader](unsigned size){
+            auto bytes=ref new Array<unsigned char>(size);
+            unsigned offset=0;
+            while(offset<size){
+                unsigned request=std::min(65536u,size-offset);
+                unsigned n=create_task(reader->LoadAsync(request)).get();
+                if(!n||n>request)throw std::runtime_error("Peer closed before complete receive");
+                auto chunk=ref new Array<unsigned char>(n);
+                reader->ReadBytes(chunk);
+                std::memcpy(bytes->Data+offset,chunk->Data,n);
+                offset+=n;
+            }
+            return bytes;
+        };
+        phase="Pairing";
+        auto hello=ref new Array<unsigned char>(12);
+        hello[0]='C';hello[1]='G';hello[2]=digits?'I':monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]=(monteGrouped||digits)?'3':(montePersistent?'2':'1');
+        for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
+        send(hello);auto ack=receive(4);
+        if(ack[0]=='B'&&ack[1]=='A'&&ack[2]=='D'){
+            if(ack[3]=='M')throw std::runtime_error("Mac helper and Xbox mode differ");
+            if(ack[3]=='C')throw std::runtime_error("One-time code incorrect");
+        }
+        if(ack[0]!='O'||ack[1]!='K'||ack[2]!='A'||ack[3]!='Y')throw std::runtime_error("Pairing rejected");
+
+        if(digits){
+            phase="Digits MLP session header";auto h=receive(8);uint32_t rows=0,rounds=0;
+            std::memcpy(&rows,h->Data,4);std::memcpy(&rounds,h->Data+4,4);
+            if(!rows||rows>8192||!rounds||rounds>32)throw std::runtime_error("Invalid Digits MLP shape");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient MLP memory budget");
+            phase="Digits model and images";std::vector<float> w(301066),x(size_t(rows)*64);
+            {auto data=receive(301066u*4);std::memcpy(w.data(),data->Data,301066u*4);}
+            {auto data=receive(rows*64u*4);std::memcpy(x.data(),data->Data,rows*64u*4);}
+            uint32_t first=0,n=0,flags=0;uint64_t verified=0;
+            auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
+            cg::digitsSession({shader(L"digits_mlp.cso"),shader(L"digits_layer2.cso"),shader(L"digits_layer3.cso"),shader(L"digits_blocked1.cso"),shader(L"digits_blocked2.cso")},w,x,rows,rounds,
+                [&](double seconds){
+                    auto msg=ref new Array<unsigned char>(12);uint64_t t=us(seconds);
+                    std::memcpy(msg->Data,"IRD1",4);std::memcpy(msg->Data+4,&t,8);send(msg);
+                },
+                [&](unsigned& rf,unsigned& rn,unsigned& kernel){
+                    phase="Digits inference request";auto req=receive(12);
+                    std::memcpy(&first,req->Data,4);std::memcpy(&n,req->Data+4,4);std::memcpy(&flags,req->Data+8,4);
+                    if(flags>3)throw std::runtime_error("Invalid digits flags");
+                    rf=first;rn=n;kernel=flags&1u;
+                    phase="Digits GPU inference";
+                },
+                [&](const cg::RemoteResult& r){
+                    uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
+                    if(!a||b<a||g>b)throw std::runtime_error("Invalid MLP timing");
+                    phase="Digits logits";auto msg=ref new Array<unsigned char>(36);
+                    std::memcpy(msg->Data,(flags&2u)?"CLS3":"INF3",4);std::memcpy(msg->Data+4,&first,4);std::memcpy(msg->Data+8,&n,4);
+                    std::memcpy(msg->Data+12,&a,8);std::memcpy(msg->Data+20,&b,8);std::memcpy(msg->Data+28,&g,8);send(msg);
+                    if(flags&2u){
+                        auto data=ref new Array<unsigned char>(n);
+                        for(unsigned row=0;row<n;++row){
+                            unsigned best=0;
+                            for(unsigned c=1;c<10;++c)if(r.output[row*10+c]>r.output[row*10+best])best=c;
+                            data[row]=static_cast<unsigned char>(best);
+                        }
+                        send(data);
+                    }else{
+                        auto data=ref new Array<unsigned char>(n*10u*4);std::memcpy(data->Data,r.output.data(),n*10u*4);send(data);
+                    }
+                    auto valid=receive(4);
+                    if(std::memcmp(valid->Data,"PASS",4)!=0)throw std::runtime_error("MLP result not validated");verified+=n;
+                });
+            watchdog->Cancel();std::wostringstream o;
+            o<<L"Digits MLP inference: PASS, "<<verified<<L" image outputs validated across "<<rounds<<L" requests.";
+            return o.str();
+        }
+
+        if(montePersistent){
+            phase="Monte session header";
+            auto h=receive(monteGrouped?8:4);uint32_t rounds=0,batches=1;std::memcpy(&rounds,h->Data,4);
+            if(monteGrouped)std::memcpy(&batches,h->Data+4,4);
+            if(batches<1||batches>8)throw std::runtime_error("Invalid Monte group size");
+            if(rounds<1||rounds>32)throw std::runtime_error("Invalid Monte session rounds");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient Monte Carlo memory budget");
+            unsigned n=0,jobs=0;uint32_t seed=0;
+            uint64_t verified=0;
+            auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
+            cg::monteSession(shader(L"monte_carlo.cso"),rounds,
+                [&](unsigned& rn,unsigned& rj,uint32_t& rs){
+                    phase="Monte session request";auto req=receive(12);
+                    std::memcpy(&n,req->Data,4);std::memcpy(&jobs,req->Data+4,4);std::memcpy(&seed,req->Data+8,4);
+                    rn=n;rj=jobs;rs=seed;phase="Monte session GPU";
+                },
+                [&](const cg::MonteResult& r){
+                    uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
+                    if(!a||b<a||g>b)throw std::runtime_error("Invalid Monte session timing");
+                    phase="Monte session result";
+                    auto msg=ref new Array<unsigned char>(40u+4u*jobs*batches);
+                    std::memcpy(msg->Data,monteGrouped?"MC03":"MC01",4);std::memcpy(msg->Data+4,&n,4);std::memcpy(msg->Data+8,&jobs,4);std::memcpy(msg->Data+12,&seed,4);
+                    std::memcpy(msg->Data+16,&a,8);std::memcpy(msg->Data+24,&b,8);std::memcpy(msg->Data+32,&g,8);
+                    std::memcpy(msg->Data+40,r.inside.data(),4u*jobs*batches);send(msg);
+                    auto valid=receive(4);
+                    if(std::memcmp(valid->Data,"PASS",4)!=0)throw std::runtime_error("Monte session result not validated");
+                    verified+=jobs*batches;
+                },batches);
+            watchdog->Cancel();std::wostringstream o;
+            o<<L"Persistent Monte Carlo: PASS, "<<rounds*batches<<L" batches, "<<verified<<L" remote counts validated.";
+            return o.str();
+        }
+
+        if(monte){
+            phase="Monte Carlo header";
+            auto header=receive(12);uint32_t n=0,jobs=0,seed=0;
+            std::memcpy(&n,header->Data,4);std::memcpy(&jobs,header->Data+4,4);std::memcpy(&seed,header->Data+8,4);
+            if((n!=(1u<<20)&&n!=(1u<<22)&&n!=(1u<<24)&&n!=(1u<<26))||jobs<1||jobs>8)
+                throw std::runtime_error("Unsupported Monte Carlo shape");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient Monte Carlo memory budget");
+            phase="Monte Carlo GPU computation";
+            auto r=cg::monteCarlo(shader(L"monte_carlo.cso"),n,jobs,seed);
+            auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
+            uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
+            if(!a||b<a||g>b)throw std::runtime_error("Invalid Monte Carlo timing");
+            phase="Monte Carlo send counts";
+            auto msg=ref new Array<unsigned char>(40u+4u*jobs);
+            std::memcpy(msg->Data,"MC01",4);std::memcpy(msg->Data+4,&n,4);std::memcpy(msg->Data+8,&jobs,4);std::memcpy(msg->Data+12,&seed,4);
+            std::memcpy(msg->Data+16,&a,8);std::memcpy(msg->Data+24,&b,8);std::memcpy(msg->Data+32,&g,8);
+            std::memcpy(msg->Data+40,r.inside.data(),4u*jobs);send(msg);
+            phase="Monte Carlo Mac validation";
+            auto ack=receive(4);
+            if(std::memcmp(ack->Data,"PASS",4)!=0)throw std::runtime_error("Monte Carlo counts not validated by Mac");
+            watchdog->Cancel();std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+            o<<L"Monte Carlo GPU batch: PASS ("<<jobs<<L" exact counts validated)\n"
+             <<L"Samples: "<<uint64_t(n)*jobs<<L"\nGPU batch timestamp: "<<r.gpu*1000<<L" ms (0 unavailable)\n"
+             <<L"Setup/dispatch/readback: "<<r.total*1000<<L" ms\n";
+            return o.str();
+        }
+
+        if(session){
+            phase="Persistent session header";
+            auto header=receive(12);uint32_t n=0,layers=0,jobs=0;
+            std::memcpy(&n,header->Data,4);std::memcpy(&layers,header->Data+4,4);std::memcpy(&jobs,header->Data+8,4);
+            if((n!=128&&n!=256&&n!=512&&n!=1024)||(layers!=1&&layers!=4&&layers!=8&&layers!=16&&layers!=32)||jobs<1||jobs>8)
+                throw std::runtime_error("Unsupported session shape");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient session memory budget");
+            unsigned count=n*n,bytes=count*4;
+            std::vector<float> w(count);
+            phase="Session receive weights";
+            {auto data=receive(bytes);std::memcpy(w.data(),data->Data,bytes);}
+            auto us=[](double t){return static_cast<uint64_t>(t*1000000.0+0.5);};
+            double setup=0,sum=0;
+            phase="Session setup";
+            cg::residentSession(shader(L"matmul_relu_blocked.cso"),n,layers,w,jobs,
+                [&](double seconds){
+                    setup=seconds;uint64_t t=us(seconds);
+                    auto msg=ref new Array<unsigned char>(12);
+                    std::memcpy(msg->Data,"RDY1",4);std::memcpy(msg->Data+4,&t,8);send(msg);
+                },
+                [&](unsigned){
+                    phase="Session receive input";
+                    std::vector<float> x(count);auto data=receive(bytes);std::memcpy(x.data(),data->Data,bytes);
+                    phase="Session GPU computation";return x;
+                },
+                [&](unsigned index,const cg::RemoteResult& r){
+                    phase="Session send result";
+                    uint32_t i=index;uint64_t a=us(r.dispatch),b=us(r.total),g=us(r.gpu);
+                    if(!a||b<a)throw std::runtime_error("Invalid session timing");
+                    auto msg=ref new Array<unsigned char>(32);std::memcpy(msg->Data,"PJB1",4);
+                    std::memcpy(msg->Data+4,&i,4);std::memcpy(msg->Data+8,&a,8);std::memcpy(msg->Data+16,&b,8);std::memcpy(msg->Data+24,&g,8);
+                    send(msg);auto data=ref new Array<unsigned char>(bytes);std::memcpy(data->Data,r.output.data(),bytes);send(data);sum+=r.gpu;
+                });
+            phase="Session Mac validation";
+            auto ack=receive(4);
+            if(std::memcmp(ack->Data,"PASS",4)!=0)throw std::runtime_error("Session outputs not validated by Mac");
+            watchdog->Cancel();std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+            o<<L"Persistent GPU session: PASS ("<<jobs<<L" jobs validated)\n"
+             <<L"One weight upload and pipeline setup: "<<setup*1000<<L" ms\n"
+             <<L"Total GPU chain timestamps: "<<sum*1000<<L" ms (0 unavailable)\n";
+            return o.str();
+        }
+
+        if(remote){
+            phase="Job header";
+            auto header=receive(resident?8u:4u);
+            uint32_t n=0,layers=1;std::memcpy(&n,header->Data,4);
+            if(resident)std::memcpy(&layers,header->Data+4,4);
+            if(resident&&layers!=1&&layers!=4&&layers!=8&&layers!=16&&layers!=32)throw std::runtime_error("Unsupported layer count");
+            if(n!=128&&n!=256&&n!=512&&n!=1024)throw std::runtime_error("Unsupported remote matrix size");
+            auto usage=MemoryManager::AppMemoryUsage;auto cap=MemoryManager::AppMemoryUsageLimit;
+            if(cap<=usage||cap-usage<128*MiB)throw std::runtime_error("Insufficient remote GPU memory budget");
+            unsigned count=n*n,bytes=count*4;
+            std::vector<float> a(count),b(count);
+            phase="Receive matrix A";
+            {auto data=receive(bytes);std::memcpy(a.data(),data->Data,bytes);}
+            phase="Receive matrix B";
+            {auto data=receive(bytes);std::memcpy(b.data(),data->Data,bytes);}
+            phase="GPU computation";
+            auto result=resident?cg::residentGemm((blocked?shader(L"matmul_relu_blocked.cso"):shader(L"matmul_relu.cso")),n,layers,a,b,blocked?32u:16u):cg::remoteGemm(shader(L"matmul.cso"),n,a,b);
+            uint64_t dispatchUs=static_cast<uint64_t>(result.dispatch*1000000.0+0.5);
+            uint64_t totalUs=static_cast<uint64_t>(result.total*1000000.0+0.5);
+            if(!dispatchUs||totalUs<dispatchUs)throw std::runtime_error("Remote timing invalid");
+            auto meta=ref new Array<unsigned char>(resident?36u:24u);
+            meta[0]='R';meta[1]=resident?'S':'E';meta[2]=resident?'L':'S';meta[3]='1';
+            std::memcpy(meta->Data+4,&n,4);
+            if(resident){
+                uint64_t gpuUs=static_cast<uint64_t>(result.gpu*1000000.0+0.5);
+                std::memcpy(meta->Data+8,&layers,4);std::memcpy(meta->Data+12,&dispatchUs,8);std::memcpy(meta->Data+20,&totalUs,8);std::memcpy(meta->Data+28,&gpuUs,8);
+            }else{
+                std::memcpy(meta->Data+8,&dispatchUs,8);std::memcpy(meta->Data+16,&totalUs,8);
+            }
+            phase="Send result";
+            send(meta);
+            auto data=ref new Array<unsigned char>(bytes);
+            std::memcpy(data->Data,result.output.data(),bytes);send(data);
+            phase="Mac validation";
+            auto finalAck=receive(4);
+            if(finalAck[0]!='P'||finalAck[1]!='A'||finalAck[2]!='S'||finalAck[3]!='S')throw std::runtime_error("Mac did not validate result");
+            watchdog->Cancel();
+            std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+            if(resident)o<<(blocked?L"Blocked 32x32":L"Baseline 16x16")<<L" resident layers "<<n<<L" x "<<n<<L", "<<layers<<L": PASS (Mac validated full result)\n"
+               <<L"Submit+wait including copies: "<<result.dispatch*1000<<L" ms\n"
+               <<L"GPU chain timestamp: "<<result.gpu*1000<<L" ms (0 unavailable)\n"
+               <<L"GPU setup/submit/readback: "<<result.total*1000<<L" ms\n";
+            else o<<L"Remote GEMM "<<n<<L" x "<<n<<L": PASS (Mac validated full result)\n"
+             <<L"GPU dispatch+wait: "<<result.dispatch*1000<<L" ms\n"
+             <<L"GPU setup/upload/dispatch/readback: "<<result.total*1000<<L" ms\n"
+             <<L"See Mac for end-to-end time and local comparison.\n";
+            return o.str();
+        }
+        phase="LAN echo";
+        std::vector<double> rtts,rates;
+        for(unsigned trial=0;trial<13;++trial){
+            unsigned size=trial<10?64u:1048576u;
+            auto data=ref new Array<unsigned char>(size);
+            for(unsigned i=0;i<size;++i)data[i]=static_cast<unsigned char>(i&255);
+            start=Clock::now();send(data);auto echo=receive(size);
+            double seconds=std::chrono::duration<double>(Clock::now()-start).count();
+            if(seconds<=0)throw std::runtime_error("Clock resolution");
+            for(unsigned i=0;i<size;++i)if(echo[i]!=data[i])throw std::runtime_error("Echo mismatch");
+            if(trial<10)rtts.push_back(seconds*1000);
+            else rates.push_back(2.0*size*8/seconds/1e6);
+        }
+        watchdog->Cancel();
+        std::wostringstream o;o<<std::fixed<<std::setprecision(3);
+        o<<L"ConsoleGrid LAN probe: PASS\nTCP connect: "<<connectMs<<L" ms\n64-byte echo RTT median (10): "<<cg::median(rtts)
+         <<L" ms\n1 MiB echo aggregate round-trip rate median (3): "<<cg::median(rates)
+         <<L" Mbit/s\nAll synthetic bytes verified. Not one-way throughput; no GPU offload yet.\n";
+        return o.str();
+    }catch(const std::exception& e){watchdog->Cancel();throw std::runtime_error(std::string(phase)+": "+e.what());}
+    catch(Platform::Exception^ e){watchdog->Cancel();std::ostringstream o;o<<phase<<": WinRT HRESULT 0x"<<std::hex<<static_cast<unsigned long>(e->HResult);throw std::runtime_error(o.str());}
+    catch(...){watchdog->Cancel();throw;}
+}
 }
 namespace ConsoleGrid {
 App::App(){InitializeComponent();}
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^){
     auto panel=ref new StackPanel();
     panel->Margin=Thickness(48);
-    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.1.0";title->FontSize=36;
+    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.13.0 preview";title->FontSize=36;
     title->TextWrapping=TextWrapping::Wrap;
     panel->Children->Append(title);
     auto subtitle=ref new TextBlock();subtitle->Text=L"CPU, memory and Direct3D compute | Press A on Run benchmark.";
@@ -45,6 +347,29 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     runButton=ref new Button();runButton->Content=L"Run benchmark";runButton->FontSize=26;
     runButton->Click+=ref new RoutedEventHandler(this,&App::Run);
     panel->Children->Append(runButton);
+    auto lanTitle=ref new TextBlock();lanTitle->Text=L"LAN, remote GEMM and resident layers (Mac helper running)";lanTitle->FontSize=22;lanTitle->Margin=Thickness(0,20,0,4);
+    panel->Children->Append(lanTitle);
+    hostBox=ref new TextBox();hostBox->Header=L"Mac private IPv4";hostBox->PlaceholderText=L"192.168.x.x";hostBox->MaxLength=15;panel->Children->Append(hostBox);
+    codeBox=ref new PasswordBox();codeBox->Header=L"One-time 8-digit pairing code";codeBox->MaxLength=8;panel->Children->Append(codeBox);
+    lanButton=ref new Button();lanButton->Content=L"Run LAN test";lanButton->Click+=ref new RoutedEventHandler(this,&App::RunLan);
+    panel->Children->Append(lanButton);
+    remoteButton=ref new Button();remoteButton->Content=L"Run remote GEMM";remoteButton->Click+=ref new RoutedEventHandler(this,&App::RunRemote);
+    panel->Children->Append(remoteButton);
+    residentButton=ref new Button();residentButton->Content=L"Run resident layers";residentButton->Click+=ref new RoutedEventHandler(this,&App::RunResident);
+    panel->Children->Append(residentButton);
+    blockedButton=ref new Button();blockedButton->Content=L"Run blocked GPU layers";blockedButton->Click+=ref new RoutedEventHandler(this,&App::RunBlocked);
+    panel->Children->Append(blockedButton);
+    sessionButton=ref new Button();sessionButton->Content=L"Run persistent GPU session";sessionButton->Click+=ref new RoutedEventHandler(this,&App::RunSession);
+    panel->Children->Append(sessionButton);
+    monteButton=ref new Button();monteButton->Content=L"Run Monte Carlo GPU";monteButton->Click+=ref new RoutedEventHandler(this,&App::RunMonte);
+    panel->Children->Append(monteButton);
+    montePersistentButton=ref new Button();montePersistentButton->Content=L"Run persistent Monte Carlo";montePersistentButton->Click+=ref new RoutedEventHandler(this,&App::RunMontePersistent);
+    panel->Children->Append(montePersistentButton);
+    monteGroupedButton=ref new Button();monteGroupedButton->Content=L"Run grouped Monte Carlo";monteGroupedButton->Click+=ref new RoutedEventHandler(this,&App::RunMonteGrouped);
+    panel->Children->Append(monteGroupedButton);
+    digitsButton=ref new Button();digitsButton->Content=L"Run digits AI inference";digitsButton->Click+=ref new RoutedEventHandler(this,&App::RunDigits);
+    panel->Children->Append(digitsButton);
+    lanOutput=ref new TextBlock();lanOutput->TextWrapping=TextWrapping::Wrap;panel->Children->Append(lanOutput);
     output=ref new TextBlock();output->Text=L"Ready. Keep this app in the foreground.";output->FontSize=20;
     output->IsTextSelectionEnabled=false;output->TextWrapping=TextWrapping::Wrap;output->Margin=Thickness(0,20,0,0);
     panel->Children->Append(output);
@@ -54,10 +379,10 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     Window::Current->Activate();runButton->Focus(FocusState::Programmatic);
 }
 void App::Run(Object^,RoutedEventArgs^){
-    runButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this](Windows::Foundation::IAsyncAction^){
         std::wostringstream report;report<<std::fixed<<std::setprecision(3);
-        report<<L"ConsoleGrid Benchmark v0.1.0 | Release x64 | FP32\n";
+        report<<L"ConsoleGrid Benchmark v0.13.0 preview | Release x64 | FP32\n";
         try {
             auto usage=MemoryManager::AppMemoryUsage;auto limit=MemoryManager::AppMemoryUsageLimit;
             auto remaining=limit>usage?limit-usage:0;
@@ -102,8 +427,41 @@ void App::Run(Object^,RoutedEventArgs^){
         catch(...){report<<L"\nReport save failed";}
         auto finalText=ref new String(report.str().c_str());
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,finalText](){
-            output->Text=finalText;runButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
+            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
+        }));
+    }));
+}
+
+void App::RunLan(Object^,RoutedEventArgs^){StartNetwork(0);}
+void App::RunRemote(Object^,RoutedEventArgs^){StartNetwork(1);}
+void App::RunResident(Object^,RoutedEventArgs^){StartNetwork(2);}
+void App::RunBlocked(Object^,RoutedEventArgs^){StartNetwork(3);}
+void App::RunSession(Object^,RoutedEventArgs^){StartNetwork(4);}
+void App::RunMonte(Object^,RoutedEventArgs^){StartNetwork(5);}
+void App::RunMontePersistent(Object^,RoutedEventArgs^){StartNetwork(6);}
+void App::RunMonteGrouped(Object^,RoutedEventArgs^){StartNetwork(7);}
+void App::RunDigits(Object^,RoutedEventArgs^){StartNetwork(8);}
+void App::StartNetwork(int mode){
+    bool remote=mode!=0;
+    auto host=hostBox->Text;auto code=codeBox->Password;
+    if(!validPrivateHost(host)||!validCode(code)){lanOutput->Text=L"Enter the Mac private IPv4 and current eight-digit code.";return;}
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
+    codeBox->Password=L"";lanOutput->Text=remote?L"Remote GPU job (up to 60 seconds)...":L"Connecting to Mac (up to 40 seconds)...";
+    ThreadPool::RunAsync(ref new WorkItemHandler([this,host,code,remote,mode](Windows::Foundation::IAsyncAction^){
+        std::wstring result;
+        try{result=lanProbe(host,code,mode);}
+        catch(Exception^ e){result=remote?L"Remote GEMM failed: ":L"LAN probe failed: ";result+=e->Message->Data();}
+        catch(const std::exception& e){result=remote?L"Remote GEMM failed: ":L"LAN probe failed: ";result+=werror(e.what());}
+        catch(...){result=remote?L"Remote GEMM failed: unknown error":L"LAN probe failed: unknown error";}
+        auto content=ref new String(result.c_str());
+        try{
+            auto f=create_task(ApplicationData::Current->LocalFolder->CreateFileAsync(mode==8?L"digits-inference-report.txt":mode==7?L"monte-group-report.txt":mode==6?L"monte-session-report.txt":mode==5?L"monte-carlo-report.txt":(mode==4?L"persistent-report.txt":(mode==3?L"blocked-gemm-report.txt":(mode==2?L"resident-gemm-report.txt":(remote?L"remote-gemm-report.txt":L"lan-report.txt")))),CreationCollisionOption::ReplaceExisting)).get();
+            create_task(FileIO::WriteTextAsync(f,content)).get();
+        }catch(...){}
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,content](){
+            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
         }));
     }));
 }
 }
+
