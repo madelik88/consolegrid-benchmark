@@ -64,14 +64,15 @@ def reference(x,w,n,layers):
     return a,statistics.median(durations),'Apple Accelerate cblas_sgemm + vDSP_vthr (median 5)'
 
 
-def job(conn,code,n,layers,x,w,expected,timeout=40):
+def job(conn,code,n,layers,x,w,expected,timeout=40,kernel='baseline'):
     if n not in SIZES or layers not in LAYERS or any(len(a)!=n*n for a in (x,w,expected)):
         raise ValueError('invalid chain size')
     if sys.byteorder!='little' or x.itemsize!=4: raise RuntimeError('requires little-endian FP32 host')
     end=time.monotonic()+timeout
     hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGR1':
-        send_exact(conn,b'BADM',end); raise PermissionError('pairing rejected: expected Run resident layers')
+    if kernel not in ('baseline','blocked'): raise ValueError('unknown kernel')
+    if hello[:4]!=(b'CGT1' if kernel=='blocked' else b'CGR1'):
+        send_exact(conn,b'BADM',end); raise PermissionError('pairing rejected: wrong button for selected --kernel')
     if not hmac.compare_digest(hello[4:],code.encode('ascii')):
         send_exact(conn,b'BADC',end); raise PermissionError('pairing rejected: one-time code incorrect')
     send_exact(conn,b'OKAY',end)
@@ -88,7 +89,7 @@ def job(conn,code,n,layers,x,w,expected,timeout=40):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--bind',required=True);p.add_argument('--size',type=int,choices=SIZES,default=512);p.add_argument('--layers',type=int,choices=LAYERS,default=16);args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--bind',required=True);p.add_argument('--size',type=int,choices=SIZES,default=512);p.add_argument('--layers',type=int,choices=LAYERS,default=16);p.add_argument('--kernel',choices=('baseline','blocked'),default='baseline');args=p.parse_args()
     try:
         host=private_ipv4(args.bind); n,layers=args.size,args.layers
         x,w=inputs(n); expected,local,backend=reference(x,w,n,layers)
@@ -96,20 +97,20 @@ def main():
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)
             print(f'ConsoleGrid resident {n} x {n}, {layers} dense/ReLU layers | Mac: {host}:{PORT}\nOne-time code: {code}',flush=True)
-            print('Select Run resident layers on Xbox. Waiting up to 180 seconds...',flush=True)
+            print('Select '+('Run blocked GPU layers' if args.kernel=='blocked' else 'Run resident layers')+' on Xbox. Waiting up to 180 seconds...',flush=True)
             conn,peer=listener.accept()
             with conn:
                 private_ipv4(peer[0]);conn.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-                wall,submit,total,gpu,err=job(conn,code,n,layers,x,w,expected)
+                wall,submit,total,gpu,err=job(conn,code,n,layers,x,w,expected,kernel=args.kernel)
         ops=2*n*n*n*layers; payload=12*n*n
-        text=(f'ConsoleGrid resident {n} x {n}, {layers} layers: PASS\nMac local backend: {backend}\n'
+        text=(f'ConsoleGrid resident {n} x {n}, {layers} layers, {args.kernel} kernel: PASS\nMac local backend: {backend}\n'
               f'Mac local chain: {local*1000:.3f} ms\nXbox submit+wait (GPU transfers + chain): {submit*1000:.3f} ms\n'
               f'Xbox setup/submit/readback: {total*1000:.3f} ms\n'
               +(f'Xbox GPU timestamp (resident chain only): {gpu*1000:.3f} ms; {ops/gpu/1e9:.3f} GEMM GFLOP/s\n' if gpu else 'Xbox GPU timestamp: unavailable\n')
               +f'Mac remote request+result: {wall*1000:.3f} ms (excludes pairing, packing, validation)\nRemote/local ratio: {wall/local:.3f}x (lower is better)\n'
               f'Payload: {payload} bytes once; hypothetical full matrix roundtrips per layer: {payload*layers} bytes ({layers}x)\nFull final output validation: max abs error {err:g}\n')
         print(text,end='')
-        with open('resident-gemm-report.txt','w',encoding='utf-8') as f:f.write(text)
+        with open('blocked-gemm-report.txt' if args.kernel=='blocked' else 'resident-gemm-report.txt','w',encoding='utf-8') as f:f.write(text)
     except (OSError,ValueError,RuntimeError) as exc:print(f'FAIL: {exc}');return 1
     except KeyboardInterrupt:return 130
     return 0
