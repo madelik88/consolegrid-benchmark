@@ -11,6 +11,8 @@
 #include <iomanip>
 #include <stdexcept>
 #include <algorithm>
+#include <cmath>
+#include <utility>
 using Microsoft::WRL::ComPtr;
 namespace cg {
 namespace {
@@ -85,8 +87,8 @@ struct Engine {
         std::memcpy(out,p,range.End);D3D12_RANGE noWrite{0,0};r->Unmap(0,&noWrite);
     }
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
-    Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy){
-        if(shader.empty()||a.empty()||a.size()!=b.size()||a.size()!=expected.size())throw std::invalid_argument("GPU input");
+    Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
+        if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
         UINT64 bytes=a.size()*sizeof(float);
         auto ua=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         auto ub=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -103,10 +105,10 @@ struct Engine {
         transition(db.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);submit();
         UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
         D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
-        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        bool timestamps=!remoteOut&&SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
         if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
         std::vector<double> wall,gpu;
-        for(int iter=0;iter<6;++iter){
+        for(int iter=0;iter<(remoteOut?1:6);++iter){
             begin();list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
             list->SetComputeRootShaderResourceView(0,da->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,db->GetGPUVirtualAddress());
             list->SetComputeRootUnorderedAccessView(2,dc->GetGPUVirtualAddress());list->SetComputeRoot32BitConstant(3,n,0);
@@ -114,18 +116,40 @@ struct Engine {
             list->Dispatch(gx,gy,1);uav(dc.Get());
             if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
             double seconds=submit();
-            if(iter)wall.push_back(seconds);
+            if(remoteOut||iter)wall.push_back(seconds);
             if(timestamps&&iter){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu.push_back(double(ts[1]-ts[0])/double(freq));}
         }
         // The buffer has decayed to COMMON after the completed prior submission.
         // CopyBufferRegion implicitly promotes it to COPY_SOURCE.
         begin();
         list->CopyBufferRegion(rb.Get(),0,dc.Get(),0,bytes);submit();
-        std::vector<float> output(expected.size());read(rb.Get(),output.data(),output.size());
+        std::vector<float> output(a.size());read(rb.Get(),output.data(),output.size());
+        if(remoteOut){*remoteOut=std::move(output);return {median(wall),0,false,true};}
         return {median(wall),gpu.size()==5?median(gpu):0,gpu.size()==5,equal(output,expected)};
     }
 };
 }
+
+RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){
+    if((n!=128&&n!=256&&n!=512&&n!=1024)||a.size()!=size_t(n)*n||b.size()!=a.size())throw std::invalid_argument("Remote matrix shape");
+    for(float x:a)if(!std::isfinite(x)||std::abs(x)>8.0f)throw std::invalid_argument("Remote matrix value");
+    for(float x:b)if(!std::isfinite(x)||std::abs(x)>8.0f)throw std::invalid_argument("Remote matrix value");
+    auto start=Clock::now();
+    ComPtr<ID3D12Device> d;
+    check(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&d)),"Remote D3D12CreateDevice");
+    ComPtr<IDXGIFactory4> factory;ComPtr<IDXGIAdapter1> adapter;DXGI_ADAPTER_DESC1 desc{};
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)),"Remote DXGI factory");
+    check(factory->EnumAdapterByLuid(d->GetAdapterLuid(),IID_PPV_ARGS(&adapter)),"Remote adapter");
+    check(adapter->GetDesc1(&desc),"Remote adapter description");
+    if(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)throw std::runtime_error("Software adapter refused");
+    Engine e(d);
+    std::vector<float> output;
+    auto r=e.run(matmul,a,b,{},n,(n+15)/16,(n+15)/16,&output);
+    auto total=std::chrono::duration<double>(Clock::now()-start).count();
+    for(float x:output)if(!std::isfinite(x))throw std::runtime_error("Remote non-finite result");
+    return {std::move(output),r.wall,total};
+}
+
 std::wstring gpuReport(const std::vector<uint8_t>& matmul,const std::vector<uint8_t>& add){
     std::wostringstream o;o<<std::fixed<<std::setprecision(3);
     ComPtr<ID3D11Device> d11;D3D_FEATURE_LEVEL got{};D3D_FEATURE_LEVEL fl[]={D3D_FEATURE_LEVEL_11_0};
