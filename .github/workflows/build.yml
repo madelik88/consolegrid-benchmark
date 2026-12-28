@@ -41,7 +41,7 @@ jobs:
       - name: Upload signed package
         uses: actions/upload-artifact@v4
         with:
-          name: ConsoleGrid-Xbox-x64-v0.7.0-preview
+          name: ConsoleGrid-Xbox-x64-v0.8.0-preview
           path: dist/
           if-no-files-found: error
       - name: Upload diagnostics on failure

@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <functional>
 namespace cg {
+struct MonteResult { std::vector<uint32_t> inside; double dispatch,total,gpu; };
+MonteResult monteCarlo(const std::vector<uint8_t>& shader,unsigned samples,unsigned jobs,uint32_t seed);
 struct RemoteResult { std::vector<float> output; double dispatch,total,gpu; };
 RemoteResult residentGemm(const std::vector<uint8_t>& relu,unsigned n,unsigned layers,const std::vector<float>& x,const std::vector<float>& w,unsigned block=16);
 // Bounded session: one immutable weight upload, reused device, pipeline and buffers.
