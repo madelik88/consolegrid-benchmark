@@ -27,9 +27,12 @@ New-Item -ItemType Directory -Force $pkg,$dist | Out-Null
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','matmul.cso','shaders\matmul.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso','shaders\vector_add.hlsl')
 Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
-$apps = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -like 'ConsoleGrid*' })
-if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX, got $($apps.Count). Check build log."}
+$apps = @(Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Name -like 'ConsoleGrid*' -and $_.Extension -in @('.appx','.msix') })
+if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX/MSIX, got $($apps.Count). Check build log."}
 $app = Join-Path $dist 'ConsoleGrid_Benchmark_0.1.0_x64.appx'
+# APPX and MSIX use the same underlying package format; give the unsigned package
+# an APPX name for the Xbox Device Portal before signing and validating.
+Write-Host "Found unsigned package: $($apps[0].Name)"
 Copy-Item $apps[0].FullName $app
 # No private key leaves the runner; only the public certificate is distributed.
 $cer = Join-Path $dist 'ConsoleGrid_Development.cer'
