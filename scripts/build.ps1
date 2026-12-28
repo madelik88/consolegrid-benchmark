@@ -41,10 +41,18 @@ try {
     Export-Certificate -Cert $cert -FilePath $cer | Out-Null
     Run-Tool $signTool @('sign','/fd','SHA256','/s','My','/sha1',$cert.Thumbprint,$app)
     if($VerifyOnCI){
-        # Trust only inside the disposable GitHub runner, not on the user's Mac.
-        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-        try { Run-Tool $signTool @('verify','/pa','/v',$app) }
-        finally { Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" -ErrorAction SilentlyContinue }
+        # Machine store on the disposable hosted Windows runner avoids the interactive
+        # CurrentUser Root trust confirmation. Never do this on the user's machine.
+        if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'VerifyOnCI requires an ephemeral GitHub-hosted runner.'}
+        Write-Host 'Trusting this build certificate inside the disposable Windows runner...'
+        $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+        try {
+            Run-Tool $certutil @('-f','-addstore','Root',$cer)
+            Write-Host 'Verifying application package signature...'
+            Run-Tool $signTool @('verify','/pa','/v',$app)
+        } finally {
+            Remove-Item "Cert:\LocalMachine\Root\$($cert.Thumbprint)" -ErrorAction SilentlyContinue
+        }
     }
 } finally { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -ErrorAction SilentlyContinue }
 # Confirm package carries a signature using the archive itself.
