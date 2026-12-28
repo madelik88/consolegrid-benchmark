@@ -17,11 +17,11 @@ import numpy as np
 from lan_probe import PORT, private_ipv4, recv_exact, send_exact
 
 HEADER=struct.Struct('<4sIIQQQ')
-WEIGHTS=4810
+WEIGHTS=301066
 
 def load_model(path=None):
-    data=json.loads(Path(path or Path(__file__).with_name('digits_model.json')).read_text())
-    if data['architecture']!=[64,64,10] or data['test_count']!=360:
+    data=json.loads(Path(path or Path(__file__).with_name('digits_large_model.json')).read_text())
+    if data['architecture']!=[64,512,512,10] or data['test_count']!=360:
         raise ValueError('unsupported model')
     decode=lambda k:zlib.decompress(base64.b64decode(data[k],validate=True))
     w=np.frombuffer(decode('weights_f32le_zlib_b64'),dtype='<f4').copy()
@@ -32,12 +32,16 @@ def load_model(path=None):
     return w,pixels.astype(np.float32).reshape(-1,64)/16,y
 
 def model(w):
-    w1=np.ascontiguousarray(w[:4096].reshape(64,64).T)
-    b1=w[4096:4160]
-    w2=np.ascontiguousarray(w[4160:4800].reshape(10,64).T)
-    b2=w[4800:4810]
+    w1=np.ascontiguousarray(w[:32768].reshape(512,64).T)
+    b1=w[32768:33280]
+    w2=np.ascontiguousarray(w[33280:295424].reshape(512,512).T)
+    b2=w[295424:295936]
+    w3=np.ascontiguousarray(w[295936:301056].reshape(10,512).T)
+    b3=w[301056:301066]
     def infer(x):
-        return np.maximum(x@w1+b1,np.float32(0))@w2+b2
+        h=np.maximum(x@w1+b1,np.float32(0))
+        h=np.maximum(h@w2+b2,np.float32(0))
+        return h@w3+b3
     return infer
 
 def verify(actual,expected):
@@ -50,7 +54,7 @@ def verify(actual,expected):
 def pair(conn,code):
     end=time.monotonic()+10
     hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGI1':
+    if hello[:4]!=b'CGI2':
         send_exact(conn,b'BADM',end)
         raise PermissionError('Select Run digits AI inference on Xbox')
     if not hmac.compare_digest(hello[4:],code.encode('ascii')):
@@ -115,8 +119,8 @@ def report(x,y,expected,before,after,remote_n,trials,results):
     med=lambda values,i:statistics.median(v[i] for v in values)
     ms=lambda t:f'{1000*t:.3f}'
     accuracy=float(np.mean(expected[:len(y)].argmax(axis=1)==y))
-    lines=['ConsoleGrid v0.11.0 trained digits MLP: PASS',
-           'Model: 64 input -> 64 ReLU -> 10 logits | 4,810 trained parameters | FP32',
+    lines=['ConsoleGrid v0.12.0 trained digits MLP: PASS',
+           'Model: 64 input -> 512 ReLU -> 512 ReLU -> 10 logits | 301,066 trained parameters | FP32',
            f'Held-out accuracy: {accuracy*100:.2f}% ({int(round(accuracy*len(y)))}/{len(y)})',
            f'Images/trial: {len(x)} ({len(y)} held-out images repeated {len(x)//len(y)}x)',
            f'Mac local backend: NumPy {np.__version__} FP32 matmul + ReLU',
@@ -131,7 +135,7 @@ def report(x,y,expected,before,after,remote_n,trials,results):
                   f'  End-to-end median: {ms(wall)} ms | {len(x)/wall:,.0f} images/s | speedup {base/wall:.4f}x',
                   '  Raw wall ms: '+', '.join(ms(x[0]) for x in v),
                   f'  Remote request+result median: {ms(med(v,1))} ms | GPU submit/wait: {ms(med(v,2))} ms',
-                  f'  GPU timestamp (dispatch only): {ms(gt)} ms'+(f' | {n/gt:,.0f} GPU images/s' if gt else ' (unavailable)'),
+                  f'  GPU timestamp (three GPU layers): {ms(gt)} ms'+(f' | {n/gt:,.0f} GPU images/s' if gt else ' (unavailable)'),
                   f'  Full logits max abs error: {max(x[5] for x in v):.6g}; predictions match',
                   f'  Application bytes/request+reply: {8+HEADER.size+40*n} (excludes ACK/TCP)']
     lines += ['Every full output validated, including both warmup requests.',

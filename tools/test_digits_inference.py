@@ -8,10 +8,14 @@ class DigitsTests(unittest.TestCase):
         w,x,y=d.load_model()
         logits=d.model(w)(x)
         self.assertEqual(logits.shape,(360,10))
-        self.assertEqual(int((logits.argmax(axis=1)==y).sum()),344)
+        self.assertGreaterEqual(int((logits.argmax(axis=1)==y).sum()),340)
         # Match shader indexing against independent scalar computation.
-        h=[max(0.,float(w[4096+i])+sum(float(x[0,j])*float(w[64*i+j]) for j in range(64))) for i in range(64)]
-        out=np.array([[float(w[4800+i])+sum(h[j]*float(w[4160+64*i+j]) for j in range(64)) for i in range(10)]],dtype=np.float32)
+        def scalar(v,k,n,w,b,relu):
+            out=[float(b[i])+sum(float(v[j])*float(w[i*k+j]) for j in range(k)) for i in range(n)]
+            return [max(0.,q) for q in out] if relu else out
+        h=scalar(x[0],64,512,w[:32768],w[32768:33280],True)
+        h=scalar(h,512,512,w[33280:295424],w[295424:295936],True)
+        out=np.array([scalar(h,512,10,w[295936:301056],w[301056:],False)],dtype=np.float32)
         d.verify(out,logits[:1])
 
     def test_invalid_result(self):
@@ -25,11 +29,11 @@ class DigitsTests(unittest.TestCase):
             try:
                 with b:
                     end=time.monotonic()+5
-                    b.sendall(b'CGI112345678')
+                    b.sendall(b'CGI212345678')
                     self.assertEqual(recv_exact(b,4,end),b'OKAY')
                     rows,rounds=struct.unpack('<II',recv_exact(b,8,end))
                     self.assertEqual((rows,rounds),(8,8))
-                    self.assertEqual(recv_exact(b,4810*4,end),w.tobytes())
+                    self.assertEqual(recv_exact(b,d.WEIGHTS*4,end),w.tobytes())
                     self.assertEqual(recv_exact(b,rows*64*4,end),x.tobytes())
                     b.sendall(struct.pack('<4sQ',b'IRD1',100))
                     for _ in range(rounds):

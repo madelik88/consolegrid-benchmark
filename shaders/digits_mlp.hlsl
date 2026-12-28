@@ -1,22 +1,37 @@
-// 64 input features -> 64 ReLU hidden units -> 10 raw logits.
-// one threadgroup per image; weights are output-major, biases separate.
+// Fixed 64->512->512->10 model; tiled GEMM with fused bias/ReLU.
+// Entry points specialize dimensions. Packed request: low16 input offset,
+// high16 row count. Intermediate buffers always start at row zero.
 StructuredBuffer<float> Inputs : register(t0);
 StructuredBuffer<float> Weights : register(t1);
-RWStructuredBuffer<float> Logits : register(u0);
-cbuffer Params : register(b0) { uint First; };
-groupshared float hidden[64];
-[numthreads(64,1,1)]
-void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
-    uint i=lane.x;
-    float h=Weights[4096+i];
-    [loop] for(uint j=0;j<64;++j)
-        h += Inputs[(First+group.x)*64+j]*Weights[i*64+j];
-    hidden[i]=max(h,0.0f);
-    GroupMemoryBarrierWithGroupSync();
-    if(i<10){
-        float v=Weights[4800+i];
-        [loop] for(uint k=0;k<64;++k)
-            v += hidden[k]*Weights[4160+i*64+k];
-        Logits[group.x*10+i]=v;
+RWStructuredBuffer<float> Outputs : register(u0);
+cbuffer Params : register(b0) { uint Range; };
+groupshared float A[16][16];
+groupshared float B[16][16];
+void dense(uint3 group, uint3 lane, uint K, uint N, uint W, uint BIAS, bool first, bool relu) {
+    uint count=Range>>16;
+    uint offset=first?(Range&65535u):0u;
+    uint row=group.y*16+lane.y;
+    uint col=group.x*16+lane.x;
+    float sum=0;
+    [loop] for(uint base=0;base<K;base+=16){
+        uint k=base+lane.x;
+        A[lane.y][lane.x]=0.0f;
+        [branch] if(row<count) A[lane.y][lane.x]=Inputs[(offset+row)*K+k];
+        uint weightCol=group.x*16+lane.y;
+        B[lane.y][lane.x]=0.0f;
+        [branch] if(weightCol<N) B[lane.y][lane.x]=Weights[W+weightCol*K+k];
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for(uint i=0;i<16;++i)sum+=A[lane.y][i]*B[lane.x][i];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(row<count && col<N){
+        sum+=Weights[BIAS+col];
+        Outputs[row*N+col]=relu?max(0.0f,sum):sum;
     }
 }
+[numthreads(16,16,1)]
+void layer1(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,64,512,0,32768,true,true);}
+[numthreads(16,16,1)]
+void layer2(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,512,512,33280,295424,false,true);}
+[numthreads(16,16,1)]
+void layer3(uint3 g:SV_GroupID,uint3 t:SV_GroupThreadID){dense(g,t,512,10,295936,301056,false,false);}

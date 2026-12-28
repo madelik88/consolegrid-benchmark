@@ -19,15 +19,31 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install inference test dependency
-        run: python3 -m pip install numpy
+        run: python3 -m pip install numpy==2.3.5 scikit-learn==1.8.0
+      - name: Train fixed large MLP
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+          OMP_NUM_THREADS: "2"
+        run: python3 tools/train_digits.py
       - name: Test LAN and remote GEMM helpers
         run: python3 -m unittest discover -s tools -p "test_*.py"
+      - name: Stage trained model
+        uses: actions/upload-artifact@v4
+        with:
+          name: trained-digits-model
+          path: tools/digits_large_model.json
+          if-no-files-found: error
   xbox-package:
     needs: portable-tests
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Retrieve tested trained model
+        uses: actions/download-artifact@v4
+        with:
+          name: trained-digits-model
+          path: tools
       - name: Check C++ UWP workload
         shell: powershell
         run: |
@@ -46,7 +62,7 @@ jobs:
       - name: Upload signed package
         uses: actions/upload-artifact@v4
         with:
-          name: ConsoleGrid-Xbox-x64-v0.11.0-preview
+          name: ConsoleGrid-Xbox-x64-v0.12.0-preview
           path: dist/
           if-no-files-found: error
       - name: Upload diagnostics on failure
