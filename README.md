@@ -1,8 +1,8 @@
-# ConsoleGrid Benchmark v0.1.0
+# ConsoleGrid Benchmark v0.2.0 preview
 
-A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service, networking capabilities or AI model needed.
+A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service or AI model needed. Optional private-LAN echo test uses standard UWP networking.
 
-**Status:** source prototype, not a certified Xbox binary. Portable C++ tests passed on Linux; the Windows build, self-signed package generation, shader compilation, installation and GPU execution have **not** yet been run. The GitHub Actions workflow is supplied to build and validate the APPX on Windows. Do not interpret the source release as an installable package.
+**Status:** v0.1.0 compiled, signed, installed and passed its implemented tests on one retail Xbox Series X. This development preview expands CPU/GPU tests and adds a bounded optional LAN echo pilot; Xbox deployment, network and AI inference are not yet validated. See [baseline and roadmap](docs/V0.2-PLAN.md) and [LAN test](docs/LAN-TEST.md).
 
 ## Start here
 
@@ -16,11 +16,11 @@ The supported path is to push the entire directory (including the hidden `.githu
 |---|---|---|
 | Memory budget | WinRT MemoryManager | app usage, limit and remaining MiB |
 | Bounded allocation | touch pages, up to 64 MiB subject to budget | completed chunk and observed usage |
-| CPU FP32 GEMM | 512² matrices; transposed B; 1, 2, 4 workers | median wall time, GFLOP/s, checksum |
+| CPU FP32 GEMM | 512² matrices; transposed B; 1, 2, 4, optionally 8 workers | median wall time, GFLOP/s, checksum |
 | CPU copy | two buffers of up to 32 MiB each, budget bound | effective read+write GB/s |
 | Direct3D 11 | hardware device creation at FL 11.0 | HRESULT |
 | Direct3D 12 | device at FL 11.0, adapter query and optional capability checks | device, adapter, SM6.0 and native 16-bit ops probes |
-| GPU FP32 GEMM | tiled 16×16 HLSL shader, 512² matrices | median submit+wait and optional GPU timestamp bandwidth-independent compute rate |
+| GPU FP32 GEMM | tiled 16×16 HLSL shader, 256², 512² and 1024² matrices | median submit+wait and optional GPU timestamp bandwidth-independent compute rate |
 | GPU vector addition | 1,048,576 floats; 256 threads/group | effective read+write GB/s, wall and optional GPU timestamp |
 | Correctness | full GPU readback vs deterministic CPU result | PASS/FAIL; failed kernels do not publish throughput |
 

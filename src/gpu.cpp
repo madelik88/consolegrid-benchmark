@@ -148,12 +148,15 @@ std::wstring gpuReport(const std::vector<uint8_t>& matmul,const std::vector<uint
         HRESULT fp16hr=d->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4,&opt4,sizeof(opt4));
         o<<L"Native 16-bit shader ops: "<<(SUCCEEDED(fp16hr)?(opt4.Native16BitShaderOpsSupported?L"reported supported":L"reported unavailable"):L"not confirmed")<<L" (no FP16 throughput test)\n";
         Engine e(d);
-        unsigned n=512;auto m=matrices(n);auto ref=multiply(m,1);
+        // Preserve the v0.1.0 size first, then explore smaller and larger workloads.
+        for(unsigned n:{512u,256u,1024u}){
+        auto m=matrices(n);auto ref=multiply(m,1);
         auto r=e.run(matmul,m.a,m.b,ref,n,(n+15)/16,(n+15)/16);
-        o<<L"GPU FP32 GEMM 512: "<<(r.valid?L"PASS":L"FAIL")<<L"; submit+wait "<<r.wall*1000<<L" ms";
+        o<<L"GPU FP32 GEMM "<<n<<L": "<<(r.valid?L"PASS":L"FAIL")<<L"; submit+wait "<<r.wall*1000<<L" ms";
         if(r.valid)o<<L"; "<<2.0*n*n*n/r.wall/1e9<<L" wall GFLOP/s";
         if(r.timestamps&&r.valid)o<<L"; GPU timestamp "<<r.gpu*1000<<L" ms; "<<2.0*n*n*n/r.gpu/1e9<<L" GFLOP/s";else o<<L"; GPU rate not reported";
         o<<L"\n";
+        }
         unsigned count=1u<<20;std::vector<float>a(count),b(count),ref2(count);
         for(unsigned i=0;i<count;++i){a[i]=float(i%251)/8.f;b[i]=float(i%117)/8.f;ref2[i]=a[i]+b[i];}
         auto v=e.run(add,a,b,ref2,count,(count+255)/256,1);
