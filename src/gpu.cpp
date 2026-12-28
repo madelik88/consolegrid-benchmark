@@ -246,6 +246,52 @@ struct Engine {
         }
         return {std::move(inside),wall,0,gpu};
     }
+    void digits(const std::vector<uint8_t>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,Clock::time_point start,
+        const std::function<void(double)>& ready,
+        const std::function<void(unsigned&,unsigned&)>& receive,
+        const std::function<void(const RemoteResult&)>& result){
+        UINT64 xb=UINT64(x.size())*4,wb=UINT64(w.size())*4,ob=UINT64(rows)*10*4;
+        auto ux=buffer(xb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto uw=buffer(wb,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto dx=buffer(xb,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto dw=buffer(wb,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto out=buffer(ob,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto rb=buffer(ob,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload(ux.Get(),x);upload(uw.Get(),w);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Digits MLP pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        begin();list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,xb);list->CopyBufferRegion(dw.Get(),0,uw.Get(),0,wb);
+        transition(dx.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        transition(dw.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        submit();ready(std::chrono::duration<double>(Clock::now()-start).count());
+        for(unsigned i=0;i<rounds;++i){
+            unsigned first=0,n=0;receive(first,n);
+            if(!n||first>=rows||n>rows-first)throw std::invalid_argument("Digits MLP range");
+            auto t=Clock::now();
+            begin();list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+            list->SetComputeRootShaderResourceView(0,dx->GetGPUVirtualAddress());
+            list->SetComputeRootShaderResourceView(1,dw->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2,out->GetGPUVirtualAddress());
+            list->SetComputeRoot32BitConstant(3,first,0);
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+            list->Dispatch(n,1,1);
+            if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
+            transition(out.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(rb.Get(),0,out.Get(),0,UINT64(n)*10*4);
+            transition(out.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            double wall=submit(),gpu=0;
+            if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
+            std::vector<float> logits(size_t(n)*10);read(rb.Get(),logits.data(),logits.size());
+            for(float v:logits)if(!std::isfinite(v))throw std::runtime_error("Non-finite MLP output");
+            result(RemoteResult{std::move(logits),wall,std::chrono::duration<double>(Clock::now()-t).count(),gpu});
+        }
+    }
+
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -375,6 +421,17 @@ void monteSession(const std::vector<uint8_t>& shader,unsigned rounds,
         r.total=std::chrono::duration<double>(Clock::now()-start).count();
         result(r);
     }
+}
+
+void digitsSession(const std::vector<uint8_t>& shader,const std::vector<float>& w,const std::vector<float>& x,unsigned rows,unsigned rounds,
+    const std::function<void(double)>& ready,
+    const std::function<void(unsigned&,unsigned&)>& receive,
+    const std::function<void(const RemoteResult&)>& result){
+    if(shader.empty()||rows<1||rows>8192||rounds<1||rounds>32||w.size()!=4810||x.size()!=size_t(rows)*64)
+        throw std::invalid_argument("Digits MLP shape");
+    for(float v:w)if(!std::isfinite(v)||std::abs(v)>100.0f)throw std::invalid_argument("Invalid MLP weight");
+    for(float v:x)if(!std::isfinite(v)||v<0||v>1)throw std::invalid_argument("Invalid MLP input");
+    auto start=Clock::now();Engine e(monteDevice());e.digits(shader,w,x,rows,rounds,start,ready,receive,result);
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){
