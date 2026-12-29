@@ -1,0 +1,64 @@
+ConsoleGrid v0.23.0 — High Performance Engine (sorgenti Visual Studio)
+===================================================================
+Base: System Profiler v0.22.0, già provata su Xbox con/senza debug.
+Identità separata ConsoleGrid.HighPerformance. Nessun driver o modifica OS.
+Nessun Mac helper richiesto per il benchmark.
+
+INSTALLAZIONE
+1. Interrompi eventuale debug precedente con il quadrato rosso.
+2. Estrai tutta la cartella ZIP in Windows. Apri ConsoleGrid.vcxproj.
+3. Seleziona Profile | x64. Menu Compilazione > Compila soluzione.
+4. Seleziona Computer remoto e IP Xbox (verifica in Dev Home), autenticazione
+   Universale, debugger Solo nativo. Usa solo LAN privata fidata.
+5. Triangolo verde o Debug > Avvia debug per installare e lanciare.
+6. Verifica titolo 0.23.0 sulla TV.
+
+PRIMO TEST (preferito: senza debugger)
+- Dopo la distribuzione, interrompi il debug e apri ConsoleGrid High Performance
+  direttamente dalla Xbox. Sulla TV seleziona "Run high performance benchmark".
+- Mantieni l'app visibile. Il test può richiedere diversi secondi, anche un minuto
+  se il dispositivo è lento. Non avviare altri test né mettere in pausa.
+- Invia high-performance-normal-report.txt dalla nuova app / LocalState in
+  Xbox Device Portal. Deve indicare Debugger detected: NO.
+- In un secondo momento ripeti con debugger attaccato, senza pause, stesso build
+  Profile e stesse condizioni. Invia high-performance-debug-report.txt.
+- In caso di errore GPU, invia comunque il file (risultati precedenti conservati).
+  Non ripetere a raffica. Se l'app non risponde, termina normalmente e riavvia.
+
+COSA MISURA
+CPU: GEMM 512x512 originale (trasposizione di B) vs nuovo kernel AVX2/FMA.
+Quattro righe condividono ciascun caricamento vettoriale di B; 8 colonne per
+vettore e FMA esplicita. 1/4/8 thread, warm-up, tre campioni intercalati,
+mediana, controllo di tutti gli elementi di ogni matrice. AVX2/FMA eseguito
+solo se CPUID e stato OS YMM lo consentono; codice SIMD in TU dedicata.
+Wall time include creazione thread e output, la baseline include trasposizione.
+
+GPU: confronto GEMM+ReLU con gli shader già inclusi nella 0.22 (cs_5_1).
+Matrice N=512 e N=1024, tile 16x16 tradizionale e tile 32x32 register-blocked
+a 64 lane. Quattro dispatch identici in una submission nella terza variante.
+Ogni variante: 1 warm-up + 5 submission a buffer residenti, mediana di tempo
+submit+wait e, se tutti validi, timestamp GPU. Verifica finale di ogni elemento
+contro CPU. GFLOPS = 2*N^3*numero dispatch / tempo; ReLU non conteggiata.
+Misura dei kernel, non throughput LLM; ripetere lo stesso input riduce
+l'overhead e NON equivale a quattro richieste di inferenza indipendenti.
+Tempo test totale separato, include setup/lettura; non include riferimento CPU.
+Prove su code DIRECT e COMPUTE a priorità normale con device separati.
+COPY esclusa per il precedente errore DEVICE_REMOVED. Se si verifica un errore
+non si prova altro; si registra GetDeviceRemovedReason. Nessuna garanzia che
+la coda Compute supporti ogni operazione, anche se la creazione era riuscita.
+
+SICUREZZA E LIMITI
+Budget guard: 256 MiB app e 128 MiB DXGI liberi prima di GPU/dispatch; stop
+per perdita visibilità, variazione debugger rilevata o pressione alta.
+Allocazioni piccole e limitate; nessuna richiesta di memoria maggiore.
+Controlli periodici/best effort, non garanzia contro chiusura del processo.
+I vecchi test rimangono, profiler incluso, e il cap CPU 1.5 GiB è invariato.
+Questa release non introduce shader SM6, kernel INT4/INT8 nuovi, né una
+modalità zero-copy UMA; saranno valutati dopo aver ottenuto le misure FP32.
+Non è garantito il traguardo di 1 TFLOP/s.
+
+VERIFICA
+Test portabili di correttezza AVX2/FMA (dimensioni non multiple, divisione
+thread), core, memoria e contatori; XML, riferimenti progetto e shader
+invariati verificati in Linux. Compilazione e runtime Windows/Xbox non
+verificati qui. Stesso v143 / SDK 10.0.22621.0.

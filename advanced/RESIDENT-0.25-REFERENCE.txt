@@ -1,0 +1,65 @@
+ConsoleGrid v0.25.0 — Resident INT4 Engine (sorgenti Visual Studio)
+=================================================================
+Base v0.24.0 validata su Xbox: 131.410 GOP/s W4A8 GPU senza debug
+e 129.504 GOP/s con debug, N=4096, SM6.4. Tutti gli output interi PASS.
+Questa versione usa un nuovo test multi-strato sintetico, non un LLM.
+Identità separata ConsoleGrid.Resident; nessuna modifica al sistema operativo.
+
+INSTALLAZIONE
+1. Interrompi eventuale debug precedente (quadrato rosso).
+2. Estrai tutta la cartella ZIP in Windows.
+3. Prima di aprire Visual Studio, doppio clic su Compile-GPU-shaders.cmd.
+   Controlla che appaia quant_chain_sm6.cso, oltre ai quattro precedenti
+   shader opzionali. Se manca, inviami lo screenshot della finestra.
+   Senza il CSO nuovo, l'app compila ma salta la prova GPU residente.
+4. Apri ConsoleGrid.vcxproj, seleziona Profile | x64.
+5. Compilazione > Compila soluzione. La correzione del linker della
+   v0.24 è già nel progetto (vccorlib prima di msvcrt).
+6. Seleziona Computer remoto e IP Xbox attuale; autenticazione Universale,
+   debugger Solo nativo. Distribuisci e avvia con triangolo verde.
+7. Controlla titolo ConsoleGrid Resident 0.25.0 sulla TV. Interrompi
+   debug e apri dalla Xbox. Premi Run resident INT4 chain.
+8. Attendi in primo piano. Non mettere in pausa il debugger.
+   In Device Portal > nuova app > LocalState scarica
+   resident-int4-normal-report.txt. Ripeti con debugger collegato e
+   scarica resident-int4-debug-report.txt. Invia entrambi.
+Il precedente Run INT8 / INT4 benchmark e gli altri test rimangono.
+
+CPU PERSISTENTE
+- W4A8 GEMV N=1024 e 4096 su 1/4/8 worker. Confronta thread creati
+  a ogni chiamata con pool persistente e buffer risultato preallocato.
+- Ogni risultato viene confrontato per intero con riferimento scalare.
+  1 warm-up + cinque tempi intercalati. Il costo iniziale del pool e
+  primo lavoro sono riportati separatamente. La modalità fresh con 1
+  thread è inline; persistent con 1 worker non lo è.
+- Misura l'effetto congiunto di creazione thread, sincronizzazione,
+  allocazione e scelte di scheduling. Non dimostra da sola la causa.
+- AVX2/FMA rilevato a runtime, fallback scalare.
+
+CATENA GPU RESIDENTE
+- Shader Model 6.4, gruppo 64 thread, packed dot INT8 con pesi INT4 unpack,
+  riduzione Wave64 (fallback groupshared per wave differenti).
+- 8 matrici di pesi distinti, sintetici, N=1024 (4 MiB) oppure
+  N=4096 (64 MiB), caricati in DEFAULT una sola volta per dataset.
+  Staging peso rilasciato dopo upload iniziale.
+- Requantizzazione deterministica intera: divisione, arrotondamento
+  lontano da zero in caso di metà esatta e saturazione [-127,127].
+  Attivazioni INT8 logiche memorizzate in int32; ping-pong su GPU.
+- Validazione in ogni strato contro riferimento CPU intero indipendente.
+  Poi catene di 1/4/8 strati: separate submission (una wait per strato)
+  vs singola submission (una wait per catena), dati e operazioni identici.
+  Cinque campioni dopo warm-up; confronto finale per ogni campione.
+- La misura include command recording + submit + wait; esclude setup,
+  upload e readback di verifica, riportati/separati quando applicabile.
+  Catene sintetiche al secondo non sono token al secondo.
+- App guard 256 MiB e DXGI 128 MiB di margine, nessuna richiesta di memoria
+  aggiuntiva. Stop in caso di errore/budget/visibilità/debugger variato.
+- Il test non include attention, KV cache, normalization, embeddings,
+  tokenizer, scale di un modello reale o generazione autoregressiva.
+
+VERIFICHE
+Test portabili Linux: confronto intero di tutti gli strati con kernel
+AVX2 indipendente, rounding/clipping, packing, pool persistente e
+benchmark CPU 4096. Progetto XML e riferimenti verificati. Non testato
+qui il nuovo shader né la compilazione UWP/Direct3D su Windows/Xbox.
+La v0.25 aggiunge i prerequisiti per l'inferenza, non carica GGUF.

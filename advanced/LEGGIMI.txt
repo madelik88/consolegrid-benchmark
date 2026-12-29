@@ -1,0 +1,85 @@
+ConsoleGrid Advanced v0.32.0 — Fused FFN / Adaptive Residency
+=============================================================
+La v0.31 resta intatta. Nuova identita' app e nuovi nomi report.
+Risultato reale v0.31 su Xbox (TinyLlama 1.1B, debug):
+CPU 8 thread 14.172 tok/s; GPU classifier 11.290 tok/s;
+classifier + FFN-down 9.199 tok/s. All projections saltato per
+il limite software dei pesi GPU di 192 MiB.
+
+A. PRIMO TEST: riutilizzare TinyLlama 1.1B, nessun download
+1. Estrai questo ZIP in una nuova cartella Windows.
+2. Copia model.cgq e tokenizer.bin della v0.31 accanto a
+   ConsoleGrid.vcxproj. Mantieni i due file della stessa conversione.
+   Non sostituire i file nella vecchia cartella.
+3. Chiudi Visual Studio. Doppio clic Compile-GPU-shaders.cmd.
+   Controlla che group32_dynamic_sm6.cso, classifier_reduce_sm6.cso
+   e ffn_pack_sm6.cso siano presenti. L'ultimo e' il nuovo shader.
+4. Apri ConsoleGrid.vcxproj; Profile | x64 | Computer remoto.
+   Compilazione > Ricompila soluzione. Avvia con triangolo verde.
+5. Su Xbox: ConsoleGrid Advanced 0.32, premi
+   Run Advanced inference (model.cgq). Lascia il debugger collegato
+   e l'app in primo piano. Non mettere in pausa.
+6. In Device Portal, ConsoleGrid.Advanced32 > LocalState:
+   advanced32-debug-report.txt / advanced32-normal-report.txt
+   e advanced32-debug-partial.txt / advanced32-normal-partial.txt.
+   Il file parziale viene aggiornato tra gli esperimenti.
+
+B. CAMBIAMENTI TECNICI
+- CPU: W4A8 group32 con confronto 1/2/4/8 thread invariato.
+- Si misura il budget app disponibile e il budget DXGI locale:
+  la residenza delle matrici e' scelta entro il minore dei due.
+  Riserva app 512 MiB per selezionare la residenza; guardia
+  app runtime 256 MiB invariata. DXGI riserva preventiva 256 MiB,
+  guardia durante esecuzione 128 MiB. Cap GPU massimo 1536 MiB.
+  Sono incluse stime di arrotondamento risorse a 64 KiB.
+  Nessuna modifica ai limiti del sistema operativo.
+- Se il modello non entra completamente, vengono selezionati
+  gruppi di proiezioni di layer completi a partire dal primo layer,
+  oltre al classificatore. Le proiezioni non residenti restano CPU.
+  Il report indica quanti layer sono effettivamente residenti.
+- Quattro percorsi: classifier; classifier+FFN-down;
+  QKV/gate-up raggruppati; FFN fuso sperimentale.
+- Fuso = gate/up GEMV, SwiGLU, quantizzazione A8 per gruppi32 e
+  down GEMV in una sola lista comandi, senza readback intermedio.
+  Per un layer residente: QKV, O e FFN -> tre submission invece
+  di quattro della v0.31. Attention, RoPE, RMS, residuo restano CPU.
+  Non significa Transformer interamente GPU o aumento garantito.
+- Ogni percorso deve superare confronto logit, top-1 e greedy
+  con CPU. Se non passa, il report conserva il risultato CPU.
+  Temporizzazione GPU reale da verificare su Xbox.
+
+C. SECONDO TEST: candidato 3B (sperimentale)
+Cap formato CGQ03001/CGQ03101: 2304 MiB invece di 768 MiB.
+Non garantisce che l'app possa caricare 3B: il controllo del
+budget effettivo e della cache ha priorita'.
+Candidato GGUF Q4_0 (1.98 GB, modello inglese):
+https://huggingface.co/TheBloke/open-llama-3b-v2-wizard-evol-instuct-v2-196k-GGUF
+File: open-llama-3b-v2-wizard-evol-instuct-v2-196k.Q4_0.gguf
+Compatibilita' specifica non ancora verificata.
+Dal Mac, nella cartella estratta v0.32:
+    python3 import_gguf.py "/percorso/modello.gguf"
+Produce model.cgq e tokenizer.bin. Usare entrambi assieme.
+Conservare il TinyLlama precedente. Se il convertitore rifiuta
+il file, non forzare. Per file grandi usare una condivisione SMB
+o trasferimento diretto nella VM, non il WebDAV con limite noto.
+Import supportato: GGUF v3, Llama standard, F32/F16/Q4_0/Q8_0/Q6_K;
+vocabolario <=32000, hidden <=4096, FFN <=12288, contesto 75..512,
+128 default. Requantizzazione: qualita' non identica al GGUF.
+Non e' una chat, prompt inglese fisso come v0.31.
+Il budget normale puo' rifiutare anche il modello 1.1B.
+Non procedere a prove piu' grandi se il test precedente fallisce.
+
+D. Mac: confronto CPU nativo facoltativo
+    bash Build-Mac.sh
+    ./consolegrid-mac model.cgq tokenizer.bin
+Report advanced32-mac-report.txt. Nessuna inferenza distribuita
+Mac-Xbox implementata in questa versione.
+
+E. Verifiche svolte
+Test C++/Python su fixture sintetiche tied/untied e GQA,
+CGQ03001/CGQ03101, import GGUF, decodifica Q6_K,
+GPU simulata con cap che consente solo il primo layer,
+percorso FFN fuso simulato e confronto indipendente dei logit.
+Build UWP, shader DXC e performance effettive non verificati
+in questo ambiente. Non include pesi dei modelli, DXC o binari
+Windows precompilati.

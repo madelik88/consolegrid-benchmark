@@ -1,4 +1,22 @@
-# ConsoleGrid Benchmark v0.1.0
+# ConsoleGrid — Xbox compute and inference research
+
+ConsoleGrid is an MIT-licensed experimental native C++/CX, Direct3D and HLSL project for retail Xbox Series X in Developer Mode. It measures resource budgets, CPU/GPU compute and quantized language-model inference.
+
+## Current experimental version: 0.32.0
+
+The new [ConsoleGrid Advanced project](advanced/README.md) includes adaptive GPU residency, a bounded GGUF importer, a compact W4A8 Llama inference engine, and reproducible portable test fixtures. It is separate from the original benchmark below, whose build workflow remains unchanged.
+
+**Measured on Xbox Series X:** TinyLlama 1.1B, 13.800 tokens/s using eight CPU workers; all 22 layers' linear projections also ran through GPU-resident buffers with exact validated logits, but were slower at 2.952 tokens/s. The experimental fused FFN failed the full-logit test, so no fused speedup is claimed. Attention and KV cache currently remain on CPU. [Read the benchmark results and limitations.](advanced/docs/BENCHMARK-v0.32.md)
+
+- [Build and model preparation](advanced/README.md#build--run)
+- [Italian instructions](advanced/LEGGIMI.txt)
+- [Roadmap](advanced/README.md#limitations-and-roadmap)
+
+No model weights or signed advanced APPX are included. This is an unofficial research project.
+
+---
+
+## Legacy ConsoleGrid Benchmark v0.1.0
 
 A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service, networking capabilities or AI model needed.
 
