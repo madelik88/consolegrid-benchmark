@@ -15,12 +15,70 @@ jobs:
         run: |
           g++ -std=c++14 -O3 -Wall -Wextra -Werror -pthread -Isrc src/core.cpp tests/core_test.cpp -o core_test
           ./core_test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install inference test dependency
+        run: python3 -m pip install numpy==2.3.5 scikit-learn==1.8.0
+      - name: Train fixed large MLP
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+          OMP_NUM_THREADS: "2"
+        run: python3 tools/train_digits.py
+      - name: Train toy language model (Mac helper)
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+          OMP_NUM_THREADS: "2"
+        run: python3 tools/train_tiny_lm.py
+      - name: Test LAN and remote GEMM helpers
+        run: python3 -m unittest discover -s tools -p "test_*.py"
+      - name: Upload experimental Mac language-model helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConsoleGrid-Mac-v0.19.0-preview
+          path: |
+            tools/tiny_lm.py
+            tools/tiny_lab_lm.npz
+            tools/tiny_lab_lm_train.json
+            tools/train_tiny_lm.py
+            tools/test_tiny_lm.py
+            tools/lan_probe.py
+            tools/paired_lan.py
+            tools/transformer_reference.py
+            tools/transformer_block.py
+            tools/transformer_stack.py
+            docs/TINY-LM.md
+          if-no-files-found: error
+      - name: Stage trained model
+        uses: actions/upload-artifact@v4
+        with:
+          name: trained-digits-model
+          path: tools/digits_large_model.json
+          if-no-files-found: error
+  pretrained-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pretrained reference dependencies
+        run: python3 -m pip install numpy==2.3.5 sentencepiece
+      - name: Download verified pretrained checkpoint and generate on CPU
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+        run: python3 tools/stories260k.py --local --steps 12
   xbox-package:
     needs: portable-tests
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Retrieve tested trained model
+        uses: actions/download-artifact@v4
+        with:
+          name: trained-digits-model
+          path: tools
       - name: Check C++ UWP workload
         shell: powershell
         run: |
@@ -39,7 +97,7 @@ jobs:
       - name: Upload signed package
         uses: actions/upload-artifact@v4
         with:
-          name: ConsoleGrid-Xbox-x64-v0.1.0
+          name: ConsoleGrid-Xbox-x64-v0.20.0-preview
           path: dist/
           if-no-files-found: error
       - name: Upload diagnostics on failure
@@ -49,3 +107,4 @@ jobs:
           name: Windows-build-diagnostics
           path: build/compile.binlog
           if-no-files-found: ignore
+
