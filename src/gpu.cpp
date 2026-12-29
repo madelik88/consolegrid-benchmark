@@ -324,6 +324,55 @@ struct Engine {
         }
     }
 
+    void transformer(const std::vector<uint8_t>& shader,unsigned rounds,
+        const std::function<void(TransformerShape&,std::vector<float>&,std::vector<float>&)>& receive,
+        const std::function<void(const RemoteResult&)>& result){
+        constexpr UINT64 bytes=128ull*8*128*4;
+        auto ua=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto ub=buffer(bytes*2,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto da=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON);
+        auto db=buffer(bytes*2,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON);
+        auto dc=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto rb=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Transformer pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        for(unsigned i=0;i<rounds;++i){
+            TransformerShape sh{};std::vector<float> a,b;
+            receive(sh,a,b);
+            auto count=sh.count();auto bc=sh.secondCount();
+            if(a.size()!=count||b.size()!=bc)throw std::invalid_argument("Transformer operand length");
+            for(float x:a)if(!std::isfinite(x)||std::abs(x)>8.0f)throw std::invalid_argument("Transformer A value");
+            for(float x:b)if(!std::isfinite(x)||(sh.op==1?(x<0||x>4096||std::floor(x)!=x):std::abs(x)>8.0f))throw std::invalid_argument("Transformer B value");
+            auto t=Clock::now();
+            upload(ua.Get(),a);upload(ub.Get(),b);
+            begin();
+            // Buffers decay to COMMON after completed submissions. COPY_DEST promotes implicitly.
+            list->CopyBufferRegion(da.Get(),0,ua.Get(),0,UINT64(count)*4);
+            list->CopyBufferRegion(db.Get(),0,ub.Get(),0,UINT64(bc)*4);
+            transition(da.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            transition(db.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            transition(dc.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+            list->SetComputeRootShaderResourceView(0,da->GetGPUVirtualAddress());list->SetComputeRootShaderResourceView(1,db->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2,dc->GetGPUVirtualAddress());list->SetComputeRoot32BitConstant(3,sh.packed(),0);
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+            list->Dispatch(sh.tokens,sh.op==0?1:sh.heads,1);
+            if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
+            transition(dc.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(rb.Get(),0,dc.Get(),0,UINT64(count)*4);
+            double wall=submit(),gpu=0;
+            if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
+            std::vector<float> output(count);read(rb.Get(),output.data(),count);
+            for(float x:output)if(!std::isfinite(x))throw std::runtime_error("Transformer non-finite result");
+            result(RemoteResult{std::move(output),wall,std::chrono::duration<double>(Clock::now()-t).count(),gpu});
+        }
+    }
+
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -471,6 +520,27 @@ void digitsSession(const std::vector<std::vector<uint8_t>>& shader,const std::ve
         }
     }
     auto start=Clock::now();Engine e(monteDevice());e.digits(shader,w,q,x,rows,rounds,start,ready,receive,result);
+}
+
+unsigned TransformerShape::count() const {
+    if(op>3||!tokens||tokens>128||!heads||heads>8||!dim||dim>128||
+       (op==1&&(dim<2||dim%2))||offset>127||(op!=2&&offset)||offset+tokens>128)
+        throw std::invalid_argument("Transformer shape");
+    return tokens*heads*dim;
+}
+unsigned TransformerShape::secondCount() const {
+    auto n=count();
+    return op==0?heads*dim:op==1?tokens:op==2?2*(tokens+offset)*heads*dim:n;
+}
+unsigned TransformerShape::packed() const {
+    count();
+    return op|((tokens-1)<<2)|((heads-1)<<9)|((dim-1)<<12)|(offset<<19);
+}
+void transformerSession(const std::vector<uint8_t>& shader,unsigned rounds,
+    const std::function<void(TransformerShape&,std::vector<float>&,std::vector<float>&)>& receive,
+    const std::function<void(const RemoteResult&)>& result){
+    if(shader.empty()||!rounds||rounds>32)throw std::invalid_argument("Transformer session");
+    Engine e(monteDevice());e.transformer(shader,rounds,receive,result);
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){
