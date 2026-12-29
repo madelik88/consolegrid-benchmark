@@ -36,11 +36,12 @@ Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer2','/O3','/Fo','digits_blocke
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer1','/O3','/Fo','digits_int8_1.cso','shaders\digits_int8.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','layer2','/O3','/Fo','digits_int8_2.cso','shaders\digits_int8.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','transformer_ops.cso','shaders\transformer_ops.hlsl')
+Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','transformer_block.cso','shaders\transformer_block.hlsl')
 Run-Tool $fxc @('/nologo','/T','cs_5_1','/E','main','/O3','/Fo','vector_add.cso','shaders\vector_add.hlsl')
 Run-Tool $msbuild @('ConsoleGrid.vcxproj','/m','/t:Build','/p:Configuration=Release','/p:Platform=x64','/p:GenerateAppxPackageOnBuild=true','/p:AppxBundle=Never','/p:UapAppxPackageBuildMode=SideloadOnly','/p:AppxPackageSigningEnabled=false',"/p:AppxPackageDir=$pkg\","/bl:$build\compile.binlog")
 $apps = @(Get-ChildItem $pkg -Recurse -File | Where-Object { $_.Name -like 'ConsoleGrid*' -and $_.Extension -in @('.appx','.msix') })
 if($apps.Count -ne 1){throw "Expected exactly one ConsoleGrid APPX/MSIX, got $($apps.Count). Check build log."}
-$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.16.1_x64.appx'
+$app = Join-Path $dist 'ConsoleGrid_Benchmark_0.17.0_x64.appx'
 # APPX and MSIX use the same underlying package format; give the unsigned package
 # an APPX name for the Xbox Device Portal before signing and validating.
 Write-Host "Found unsigned package: $($apps[0].Name)"
@@ -75,11 +76,11 @@ try {
 # Extract for validation; never deliver extracted internals.
 $unpacked = Join-Path $build 'verify'
 Run-Tool $makeAppx @('unpack','/p',$app,'/d',$unpacked,'/o')
-foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul_relu_blocked.cso','monte_carlo.cso','digits_mlp.cso','digits_layer2.cso','digits_layer3.cso','digits_blocked1.cso','digits_blocked2.cso','digits_int8_1.cso','digits_int8_2.cso','vector_add.cso','transformer_ops.cso','AppxManifest.xml')) {
+foreach ($required in @('ConsoleGrid.exe','matmul.cso','matmul_relu.cso','matmul_relu_blocked.cso','monte_carlo.cso','digits_mlp.cso','digits_layer2.cso','digits_layer3.cso','digits_blocked1.cso','digits_blocked2.cso','digits_int8_1.cso','digits_int8_2.cso','vector_add.cso','transformer_ops.cso','transformer_block.cso','AppxManifest.xml')) {
     if(!(Test-Path (Join-Path $unpacked $required))){throw "Package missing $required"}
 }
 [xml]$manifest=Get-Content (Join-Path $unpacked 'AppxManifest.xml')
-if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.16.1.0'){throw 'Packaged identity mismatch'}
+if($manifest.Package.Identity.ProcessorArchitecture -ne 'x64' -or $manifest.Package.Identity.Publisher -ne 'CN=ConsoleGrid Development' -or $manifest.Package.Identity.Version -ne '0.17.0.0'){throw 'Packaged identity mismatch'}
 $dependencies = Join-Path $dist 'Dependencies'
 New-Item -ItemType Directory -Force $dependencies | Out-Null
 $dep = @(Get-ChildItem $pkg -Recurse -Filter '*.appx' | Where-Object { $_.Name -match 'VCLibs.*x64' -and $_.Name -notmatch 'Debug|Desktop' })
@@ -113,6 +114,8 @@ Copy-Item 'tools/consolegrid.py' $dist
 Copy-Item 'tools/stream_benchmark.py' $dist
 Copy-Item 'tools/transformer_reference.py' $dist
 Copy-Item 'tools/transformer_benchmark.py' $dist
+Copy-Item 'tools/transformer_block.py' $dist
+Copy-Item 'docs/TRANSFORMER-BLOCK.md' $dist
 Copy-Item 'docs/TRANSFORMER-OPS.md' $dist
 Copy-Item 'docs/STREAM-INFERENCE.md' $dist
 Copy-Item 'tools/train_digits.py' $dist

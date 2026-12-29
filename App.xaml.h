@@ -17,6 +17,7 @@ private:
     Windows::UI::Xaml::Controls::Button^ monteGroupedButton;
     Windows::UI::Xaml::Controls::Button^ digitsButton;
     Windows::UI::Xaml::Controls::Button^ transformerButton;
+    Windows::UI::Xaml::Controls::Button^ blockButton;
     Windows::UI::Xaml::Controls::TextBox^ hostBox;
     Windows::UI::Xaml::Controls::PasswordBox^ codeBox;
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
@@ -25,6 +26,7 @@ private:
     Windows::UI::Xaml::Controls::Button^ forgetButton;
     void ForgetPairing(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void StartNetwork(int mode);
+    void RunBlock(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunTransformer(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunDigits(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunMonteGrouped(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);

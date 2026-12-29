@@ -81,7 +81,7 @@ def run(conn,code,cases=CASES,trials=TRIALS):
     pair(conn,code,end)
     rng=np.random.default_rng(20261229)
     send_exact(conn,struct.pack('<I',len(cases)*trials),end)
-    lines=['ConsoleGrid v0.16.1 Transformer operators: PASS']
+    lines=['ConsoleGrid v0.17.0 Transformer operators: PASS']
     values=0
     for name,shape in cases:
         results=[];locals_=[];errors=[]
