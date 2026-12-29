@@ -65,7 +65,21 @@
     <Image Include="Assets\StoreLogo.png"><DeploymentContent>true</DeploymentContent></Image>
     <Image Include="Assets\Wide310x150Logo.png"><DeploymentContent>true</DeploymentContent></Image>
     <None Include="matmul.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul_relu.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul_relu_blocked.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_mlp.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_layer2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_layer3.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked1.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_int8_1.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_int8_2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="monte_carlo.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_stack.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_block.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_ops.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
 </Project>
+
