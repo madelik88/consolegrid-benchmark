@@ -63,13 +63,21 @@ def proof(key,mode,xnonce,mnonce,role):
 def authenticate(conn,code,mode,end):
     from lan_probe import recv_exact,send_exact
     hello=recv_exact(conn,12,end)
-    if hello[:4]!=mode:
-        send_exact(conn,b'BADM',end);raise PermissionError('Wrong Xbox benchmark button')
     # Preserve the old explicit one-time-code API for tests/legacy callers.
     if isinstance(code,str):
-        if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-            send_exact(conn,b'BADC',end);raise PermissionError('Incorrect one-time code')
+        expected=mode+code.encode('ascii')
+        if mode==b'CGN1':
+            if not hmac.compare_digest(hello,expected):
+                raise PermissionError('Pairing rejected')
+        elif hello[:4]!=mode:
+            send_exact(conn,b'BADM',end)
+            raise PermissionError('pairing rejected: expected remote GEMM mode (not LAN test)' if mode==b'CGM1' else 'Wrong Xbox benchmark button')
+        elif not hmac.compare_digest(hello[4:],expected[4:]):
+            send_exact(conn,b'BADC',end)
+            raise PermissionError('pairing rejected: one-time code incorrect' if mode==b'CGM1' else 'Incorrect one-time code')
         send_exact(conn,b'OKAY',end);return
+    if hello[:4]!=mode:
+        send_exact(conn,b'BADM',end);raise PermissionError('Wrong Xbox benchmark button')
     if code.key is not None:
         if hello[4:]!=b'AUTO0001':
             send_exact(conn,b'BADC',end);raise PermissionError('Leave code blank; use --pair to re-enroll')
