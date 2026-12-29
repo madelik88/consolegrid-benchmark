@@ -87,7 +87,8 @@ std::wstring cpuReport(){
     std::wostringstream o; o<<std::fixed<<std::setprecision(3);
     auto hc=std::thread::hardware_concurrency();
     o<<L"CPU concurrency hint: "<<hc<<L" (not exclusive cores)\n";
-    for(unsigned t:{1u,2u,4u}){
+    for(unsigned t:{1u,2u,4u,8u}){
+        if(t==8 && hc<8){o<<L"CPU FP32 GEMM 512, 8 threads: SKIP (concurrency hint below 8)\n";continue;}
         auto r=cpu(512,t);
         o<<L"CPU FP32 GEMM 512, "<<t<<L" thread(s): "<<r.gflops<<L" GFLOP/s; "<<r.seconds*1000<<L" ms; checksum "<<r.checksum<<L"; PASS\n";
     }
