@@ -25,8 +25,30 @@ jobs:
           OPENBLAS_NUM_THREADS: "2"
           OMP_NUM_THREADS: "2"
         run: python3 tools/train_digits.py
+      - name: Train toy language model (Mac helper)
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+          OMP_NUM_THREADS: "2"
+        run: python3 tools/train_tiny_lm.py
       - name: Test LAN and remote GEMM helpers
         run: python3 -m unittest discover -s tools -p "test_*.py"
+      - name: Upload experimental Mac language-model helper
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConsoleGrid-Mac-v0.19.0-preview
+          path: |
+            tools/tiny_lm.py
+            tools/tiny_lab_lm.npz
+            tools/tiny_lab_lm_train.json
+            tools/train_tiny_lm.py
+            tools/test_tiny_lm.py
+            tools/lan_probe.py
+            tools/paired_lan.py
+            tools/transformer_reference.py
+            tools/transformer_block.py
+            tools/transformer_stack.py
+            docs/TINY-LM.md
+          if-no-files-found: error
       - name: Stage trained model
         uses: actions/upload-artifact@v4
         with:
