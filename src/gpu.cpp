@@ -428,6 +428,61 @@ struct Engine {
         }
     }
 
+    void stack(const std::vector<uint8_t>& shader,const std::vector<float>& weights,unsigned layers,unsigned rounds,
+        const std::function<void(double)>& ready,
+        const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
+        const std::function<void(const RemoteResult&)>& result){
+        const UINT64 bytes=128ull*128*4, weightBytes=164096ull*4*layers, scratchBytes=(114688ull+32768ull*layers)*4;
+        auto t=Clock::now();
+        auto uw=buffer(weightBytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto dw=buffer(weightBytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+        auto ux=buffer(bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto dx=buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON);
+        auto scratch=buffer(scratchBytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        auto rb=buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC ps{};ps.pRootSignature=root.Get();ps.CS={shader.data(),shader.size()};
+        ComPtr<ID3D12PipelineState> pipeline;
+        check(device->CreateComputePipelineState(&ps,IID_PPV_ARGS(&pipeline)),"Stack pipeline");
+        UINT64 freq=0;ComPtr<ID3D12QueryHeap> queries;ComPtr<ID3D12Resource> ticks;
+        D3D12_QUERY_HEAP_DESC qd{};qd.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;qd.Count=2;
+        bool timestamps=SUCCEEDED(queue->GetTimestampFrequency(&freq))&&freq&&SUCCEEDED(device->CreateQueryHeap(&qd,IID_PPV_ARGS(&queries)));
+        if(timestamps)ticks=buffer(16,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+        upload(uw.Get(),weights);begin();list->CopyBufferRegion(dw.Get(),0,uw.Get(),0,weightBytes);
+        transition(dw.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);submit();
+        ready(std::chrono::duration<double>(Clock::now()-t).count());
+        unsigned cached=0;
+        for(unsigned i=0;i<rounds;++i){
+            unsigned tokens=0,offset=0;std::vector<float> x;
+            receive(tokens,offset,x);
+            if(!tokens||tokens>128||offset>=128||tokens+offset>128||(offset&&offset!=cached)||x.size()!=size_t(tokens)*128)
+                throw std::invalid_argument("Invalid stack cache append");
+            for(float v:x)if(!std::isfinite(v)||std::abs(v)>8)throw std::invalid_argument("Invalid stack input");
+            t=Clock::now();upload(ux.Get(),x);begin();
+            list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,UINT64(x.size())*4);
+            transition(dx.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            transition(scratch.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            list->SetPipelineState(pipeline.Get());list->SetComputeRootSignature(root.Get());
+            list->SetComputeRootShaderResourceView(0,dx->GetGPUVirtualAddress());
+            list->SetComputeRootShaderResourceView(1,dw->GetGPUVirtualAddress());
+            list->SetComputeRootUnorderedAccessView(2,scratch->GetGPUVirtualAddress());
+            if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
+            for(unsigned layer=0;layer<layers;++layer)for(unsigned op=0;op<8;++op){
+                list->SetComputeRoot32BitConstant(3,op|((tokens-1)<<4)|(offset<<11)|(layer<<18),0);
+                list->Dispatch(tokens,op==3?4:1,1);
+                uav(scratch.Get());
+            }
+            if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
+            transition(scratch.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(rb.Get(),0,scratch.Get(),0,UINT64(x.size())*4);
+            double wall=submit(),gpu=0;
+            if(timestamps){UINT64 ts[2]{};read(ticks.Get(),ts,2);if(ts[1]>ts[0])gpu=double(ts[1]-ts[0])/double(freq);}
+            std::vector<float> y(x.size());read(rb.Get(),y.data(),y.size());
+            for(float v:y)if(!std::isfinite(v))throw std::runtime_error("Non-finite stack output");
+            cached=offset+tokens;
+            result(RemoteResult{std::move(y),wall,std::chrono::duration<double>(Clock::now()-t).count(),gpu});
+        }
+    }
+
     struct Result { double wall=0,gpu=0; bool timestamps=false,valid=false; };
     Result run(const std::vector<uint8_t>& shader,const std::vector<float>& a,const std::vector<float>& b,const std::vector<float>& expected,unsigned n,unsigned gx,unsigned gy,std::vector<float>* remoteOut=nullptr){
         if(shader.empty()||a.empty()||a.size()!=b.size()||(!remoteOut&&a.size()!=expected.size()))throw std::invalid_argument("GPU input");
@@ -605,6 +660,15 @@ void blockSession(const std::vector<uint8_t>& shader,const std::vector<float>& w
     if(shader.empty()||weights.size()!=164096||!rounds||rounds>32)throw std::invalid_argument("Block session shape");
     for(float v:weights)if(!std::isfinite(v)||std::abs(v)>2)throw std::invalid_argument("Invalid block weight");
     Engine e(monteDevice());e.block(shader,weights,rounds,ready,receive,result);
+}
+
+void stackSession(const std::vector<uint8_t>& shader,const std::vector<float>& weights,unsigned layers,unsigned rounds,
+    const std::function<void(double)>& ready,
+    const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
+    const std::function<void(const RemoteResult&)>& result){
+    if(shader.empty()||(!layers||layers>8||weights.size()!=164096ull*layers)||!rounds||rounds>32)throw std::invalid_argument("Stack session shape");
+    for(float v:weights)if(!std::isfinite(v)||std::abs(v)>2)throw std::invalid_argument("Invalid stack weight");
+    Engine e(monteDevice());e.stack(shader,weights,layers,rounds,ready,receive,result);
 }
 
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){

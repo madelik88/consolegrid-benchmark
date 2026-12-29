@@ -75,6 +75,7 @@
     <None Include="digits_int8_1.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="digits_int8_2.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="monte_carlo.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_stack.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="transformer_block.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="transformer_ops.cso"><DeploymentContent>true</DeploymentContent></None>
     <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>

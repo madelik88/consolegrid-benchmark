@@ -35,6 +35,10 @@ void blockSession(const std::vector<uint8_t>& shader,const std::vector<float>& w
     const std::function<void(double)>& ready,
     const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
     const std::function<void(const RemoteResult&)>& result);
+void stackSession(const std::vector<uint8_t>& shader,const std::vector<float>& weights,unsigned layers,unsigned rounds,
+    const std::function<void(double)>& ready,
+    const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
+    const std::function<void(const RemoteResult&)>& result);
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b);
 std::wstring gpuReport(const std::vector<uint8_t>& matmul, const std::vector<uint8_t>& add);
 }

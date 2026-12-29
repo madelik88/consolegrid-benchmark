@@ -33,17 +33,17 @@ def unpack(w):
             w[32896:49280].reshape(D,D),w[49280:65664].reshape(D,D),w[65664:65792],
             w[65792:98560].reshape(D,FF),w[98560:131328].reshape(D,FF),w[131328:].reshape(FF,D))
 
-def check_shape(tokens,offset,cached):
-    if not (1<=tokens<=MAX and 0<=offset<MAX and tokens+offset<=MAX and (offset==0 or offset==cached)):
+def check_shape(tokens,offset,cached,max_context=MAX):
+    if not (1<=tokens<=max_context and 0<=offset<max_context and tokens+offset<=max_context and (offset==0 or offset==cached)):
         raise ValueError('invalid cache append')
 
 class Reference:
-    def __init__(self,w):
-        self.w=unpack(w);self.k=None;self.v=None;self.cached=0
+    def __init__(self,w,max_context=MAX):
+        self.max_context=max_context;self.w=unpack(w);self.k=None;self.v=None;self.cached=0
     def apply(self,x,offset):
         x=np.asarray(x,dtype=np.float32)
         if x.ndim!=2 or x.shape[1]!=D or not np.isfinite(x).all() or np.max(np.abs(x),initial=0)>8:raise ValueError('invalid input')
-        t=len(x);check_shape(t,offset,self.cached)
+        t=len(x);check_shape(t,offset,self.cached,self.max_context)
         n1,qw,kw,vw,ow,n2,gw,uw,dw=self.w
         n=rms_norm(x,n1);pos=np.arange(offset,offset+t,dtype=np.float32)
         q=rotary((n@qw).reshape(t,4,32),pos)
@@ -64,7 +64,7 @@ def run(conn,code,cases=CASES):
     send_exact(conn,w.tobytes(),end)
     magic,setup=struct.unpack('<4sQ',recv_exact(conn,12,end))
     if magic!=b'BRD1' or setup>15_000_000:raise ValueError('bad setup response')
-    lines=['ConsoleGrid v0.17.0 resident Transformer block: PASS',
+    lines=['ConsoleGrid v0.18.0 resident Transformer block: PASS',
            'D=128 | 4 heads x 32 | FF=256 | 164,096 synthetic FP32 weights | context<=64',
            f'One weight upload: {w.nbytes:,} bytes | remote setup {(time.perf_counter()-start)*1000:.3f} ms | Xbox setup {setup/1000:.3f} ms']
     count=0;maxerr=0;history=None
