@@ -1,0 +1,26 @@
+# Local model weights, converted model, and tokenizer
+*.gguf
+*.cgq
+*.bin
+*.safetensors
+*.pt
+*.pth
+# Build products and IDE state
+build/
+.vs/
+*.vcxproj.user
+*.pdb
+*.obj
+*.exe
+*.appx
+*.appxbundle
+*.cer
+*.pfx
+consolegrid-mac
+__pycache__/
+# Generated benchmark output
+*-report.txt
+*-partial.txt
+# New locally generated shader binaries (legacy assets already included)
+*_sm5.cso
+*_sm6.cso

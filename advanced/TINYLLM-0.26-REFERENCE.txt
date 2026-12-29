@@ -1,0 +1,75 @@
+ConsoleGrid v0.26.0 — TinyLLM FP32 (sorgenti Visual Studio)
+==========================================================
+Prima inferenza autoregressiva locale di un modello addestrato.
+Usa TinyStories 15M (karpathy/tinyllamas), architettura Llama 2.
+Non è un assistente conversazionale: genera brevi racconti in inglese.
+Pesi FP32: 60.816.028 byte (58 MiB circa); 6 strati, dimensione 288,
+FFN 768, 6 head, vocabolario 32000, contesto 256.
+Il modello viene scaricato separatamente per non duplicare i pesi.
+
+INSTALLAZIONE
+1. Interrompi eventuale debug precedente (quadrato rosso).
+2. Estrai tutta la cartella ZIP in Windows.
+3. Doppio clic su Download-Model.cmd. Attendi SUCCESS.
+   Scarica circa 61 MB da Hugging Face e il tokenizer da GitHub.
+   Lo script verifica SHA256 dei pesi (revisione fissa upstream).
+   Il tokenizer proviene dal master upstream; controlli strutturali
+   all'avvio, hash visualizzato, non autenticato con un hash fisso.
+   Se il download fallisce, non procedere: mandami lo screenshot.
+   Verifica che stories15M.bin e tokenizer.bin siano accanto al progetto.
+4. Facoltativo: Compile-GPU-shaders.cmd soltanto se vuoi ripetere
+   anche i vecchi benchmark GPU. Non serve per il nuovo test CPU.
+5. Apri ConsoleGrid.vcxproj, seleziona Profile | x64.
+   Compilazione > Compila soluzione. Il linker include il fix v0.24.
+6. Seleziona Computer remoto e IP Xbox attuale; autenticazione Universale
+   (solo rete privata fidata), debugger Solo nativo.
+   Distribuisci e avvia con il triangolo verde.
+7. Controlla ConsoleGrid TinyLLM 0.26.0 sulla TV.
+   Per test normale interrompi debug, apri la nuova app dalla Xbox,
+   premi Run TinyStories 15M (FP32 CPU), lascia in primo piano.
+8. Device Portal > nuova app ConsoleGrid.TinyLLM > LocalState:
+   scarica tinyllm-normal-report.txt. Ripeti con debugger collegato
+   e senza breakpoint o pause: tinyllm-debug-report.txt.
+   Invia entrambi per il confronto.
+
+MANUALE DOWNLOAD (se lo script non funziona)
+https://huggingface.co/karpathy/tinyllamas/resolve/58e1696980dcbdf80b2dfe876819104a174f5e78/stories15M.bin
+https://raw.githubusercontent.com/karpathy/llama2.c/master/tokenizer.bin
+Salva con i nomi esatti prima di aprire il progetto (o ricaricalo).
+Non scaricare i file .pt: non servono.
+SHA256 atteso dei pesi:
+cd590644d963867a2b6e5a1107f51fad663c41d79c149fbecbbb1f95fa81f49a
+
+COSA MISURA
+- Prompt ASCII fisso: "Once upon a time, there was a little robot".
+- Tokenizer BPE legacy, embeddings, RMSNorm, RoPE, causal attention,
+  KV cache per layer e SwiGLU, classificatore condiviso, greedy argmax.
+- Fino a 64 nuovi token; stop anticipato BOS/EOS. Sequenze ID e testo.
+- Baseline CPU FP32 1 thread scalare e 1 thread AVX2/FMA se disponibile.
+  Il riferimento scalare può essere auto-vettorizzato dal compilatore;
+  non e' un confronto fra tutte le ottimizzazioni possibili.
+- Confronto di tutti i logit a ciascun token del prompt: errore assoluto,
+  relativo e argmax; fallback scalare se supera la tolleranza.
+- Prefill e decode separati. Decode tok/s conta i forward autoregressivi
+  effettivi (il primo token proviene dal prefill); include selezione greedy
+  e conversione in testo. Il test non misura un modello da 4B.
+- Report memoria campionata, tempi parsing e lettura esclusi dal decode.
+  KV cache FP32 completa ~3.375 MiB. Controlli di budget/foreground
+  tra token, niente aumento del limite di memoria.
+- La GPU e INT4 non sono ancora usati dal modello reale; i benchmark
+  sintetici delle versioni precedenti rimangono disponibili.
+
+VERIFICHE
+Test portabili Linux su fixture artificiale con riferimento NumPy
+indipendente (logit di quattro posizioni, GQA, cache, RoPE, SwiGLU),
+tokenizer, AVX2 tail e rifiuto di input troncati e contesto esaurito.
+I pesi originali non sono inclusi né sono stati eseguiti in questo
+ambiente; la compilazione UWP e l'esecuzione Xbox sono da verificare.
+Non promette una velocita' di inferenza prima della misurazione.
+
+RIFERIMENTI
+https://huggingface.co/karpathy/tinyllamas (scheda modello, MIT)
+https://github.com/karpathy/llama2.c (formato legacy e tokenizer)
+Pesi e tokenizer scaricati dall'utente, non distribuiti in questo ZIP;
+rispettare le rispettive licenze upstream. Il codice ConsoleGrid
+e' un'implementazione C++ indipendente del formato legacy.

@@ -1,0 +1,62 @@
+ConsoleGrid v0.24.0 — Quantized Engine (sorgenti Visual Studio)
+===========================================================
+Base v0.23.0: misurati su Xbox 99.823 GFLOP/s CPU FP32 e 702.046
+GFLOP/s GPU wall senza debug; 697.335 GPU wall con debug. Il nuovo test
+GEMV è diverso dal GEMM precedente: non confrontare direttamente i valori.
+Identità separata ConsoleGrid.Quantized.
+
+INSTALLAZIONE
+1. Interrompi eventuale debug precedente con il quadrato rosso.
+2. Estrai tutta la cartella ZIP in Windows.
+3. IMPORTANTE: prima di aprire Visual Studio, fai doppio clic su
+   Compile-GPU-shaders.cmd. Cerca FXC/DXC nel Windows SDK installato.
+   Dovrebbero comparire fino a quattro file quant*_sm*.cso.
+   Se manca un compilatore o uno shader non compila, invia lo screenshot.
+   Il progetto funziona anche senza i nuovi shader, ma salta quei test GPU.
+4. Apri ConsoleGrid.vcxproj, seleziona Profile | x64.
+5. Compilazione > Compila soluzione. Se il progetto era già aperto,
+   chiudilo e riaprilo affinché Visual Studio includa i nuovi CSO.
+6. Computer remoto con IP Xbox attuale, autenticazione Universale e
+   debugger Solo nativo. Distribuisci e avvia con triangolo verde.
+7. Verifica sulla TV ConsoleGrid Quantized 0.24.0. Stop dal PC,
+   apri l'app sulla Xbox senza debugger e premi Run INT8 / INT4 benchmark.
+8. Attendi, lascia l'app in primo piano e non mettere in pausa.
+   In Device Portal > nuova app > LocalState scarica
+   quantized-normal-report.txt. Ripeti con debugger collegato senza pause
+   e invia quantized-debug-report.txt. Gli altri test restano disponibili.
+
+CPU
+- GEMV (matrice-vettore), sintetico N=1024 e 4096. FP32 AVX2/FMA,
+  W8A8 e W4A8, int32 accumulator, 1/4/8 thread, tre misure intercalate
+  dopo warm-up. CPU SIMD solo se supportata dallo stato OS e CPUID.
+- Pesi per-riga simmetrici, input INT8 con scala globale. Q4 occupa davvero
+  4 bit per peso. I pesi delle forme testate occupano 1/8 dello spazio FP32
+  prima delle scale. Confronto di tutti gli accumulatori interi con scalar
+  esatto e di FP32 con riferimento/tolleranza. Errore L2 della quantizzazione.
+- Misure includono allocazione output e creazione thread; escludono
+  quantizzazione e dequantizzazione. Non sono token/s o misure di un LLM.
+
+GPU (shader opzionali da compilare su Windows)
+- SM5.1 unpack/dot scalare; SM6.4 dot4add_i8packed e riduzione Wave64
+  (fallback groupshared per wave diverse da 64).
+- Tutto il vettore d'uscita confrontato con riferimento intero CPU. DIRECT,
+  cinque campioni + warm-up. Wall submit+wait, non GPU timestamps.
+- DEFAULT buffer con copia iniziale vs UPLOAD heap letto direttamente
+  dallo shader, solo quando il dispositivo dichiara cache-coherent UMA.
+  Quest'ultimo evita la copia esplicita, ma non prova zero-copy fisico.
+- L'intrinsic SM6.4 non garantisce unità hardware INT8 native.
+- Il vecchio benchmark FP32 non usa più timestamp sulla coda COMPUTE
+  per via delle anomalie ripetute della 0.23; il dato DIRECT viene
+  scartato se fuori dal controllo euristico di plausibilità.
+  Non è una correzione del driver/clock. I test precedenti con altre
+  funzioni conservano il comportamento originario.
+- Budget app 256 MiB e GPU 128 MiB di margine; rilevazione pressione
+  memoria e cambi di debugger/visibilità. Nessun aumento del budget.
+  Se uno stage GPU fallisce il nuovo test GPU si arresta e salva l'errore.
+
+VERIFICHE
+Test portabili Linux su AVX2/FMA: packing, code non allineate, segni,
+accumulatori esatti, ripartizione thread e benchmark completo N=4096.
+Il nuovo codice UWP/D3D12 e i quattro shader non sono testati su Windows
+né sulla Xbox. Gli shader precedenti sono conservati. Il test nuovo
+non carica modelli reali e non promette prestazioni o memoria aggiuntiva.

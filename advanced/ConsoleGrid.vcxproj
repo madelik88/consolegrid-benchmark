@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+      <ProjectConfiguration Include="Profile|x64"><Configuration>Profile</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{49E5C3BA-9471-40AB-B8D1-A3F3482EEA0C}</ProjectGuid>
+    <RootNamespace>ConsoleGrid</RootNamespace>
+    <DefaultLanguage>en-US</DefaultLanguage>
+    <ApplicationType>Windows Store</ApplicationType>
+    <ApplicationTypeRevision>10.0</ApplicationTypeRevision>
+    <WindowsTargetPlatformVersion>10.0.22621.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
+    <AppContainerApplication>true</AppContainerApplication>
+    <AppxPackage>true</AppxPackage>
+    <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props"/>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Profile|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props"/>
+  <PropertyGroup>
+    <TargetName>ConsoleGrid</TargetName>
+    <OutDir>$(MSBuildProjectDirectory)\build\$(Configuration)\bin\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\$(Configuration)\obj\</IntDir>
+    <AppxBundle>Never</AppxBundle>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <CompileAsWinRT>true</CompileAsWinRT>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\src;$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <Optimization>Disabled</Optimization>
+      <Optimization Condition="'$(Configuration)'=='Profile'">MaxSpeed</Optimization>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <FloatingPointModel>Precise</FloatingPointModel>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <LanguageStandard>stdcpp14</LanguageStandard>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(Configuration)'=='Profile'">CG_PROFILE_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>d3d12.lib;d3d11.lib;dxgi.lib;windowsapp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalOptions>/nodefaultlib:vccorlib /nodefaultlib:msvcrt vccorlib.lib msvcrt.lib %(AdditionalOptions)</AdditionalOptions>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ApplicationDefinition Include="App.xaml"><Generator>MSBuild:Compile</Generator><SubType>Designer</SubType></ApplicationDefinition>
+    <ClInclude Include="pch.h"/>
+    <ClInclude Include="App.xaml.h"><DependentUpon>App.xaml</DependentUpon></ClInclude>
+    <ClInclude Include="src\core.h"/>
+    <ClInclude Include="src\gpu.h"/>
+    <ClInclude Include="src\resource_stats.h"/>
+    <ClInclude Include="src\memory_validation.h"/>
+    <ClInclude Include="src\system_profile.h"/>
+    <ClInclude Include="src\performance.h"/>
+    <ClInclude Include="src\quantized.h"/>
+    <ClCompile Include="App.xaml.cpp"><DependentUpon>App.xaml</DependentUpon></ClCompile>
+    <ClInclude Include="src\tiny_llm.h"/>
+    <ClInclude Include="src\tiny_llm_quant.h"/>
+    <ClCompile Include="src\tiny_llm_quant.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\tiny_llm.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\tiny_llm_avx2.cpp"><CompileAsWinRT>false</CompileAsWinRT><AdditionalOptions>/arch:AVX2 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <None Include="model.cgq" Condition="Exists('$(MSBuildProjectDirectory)\model.cgq')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="group32_dynamic_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\group32_dynamic_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="ffn_pack_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\ffn_pack_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="tokenizer.bin" Condition="Exists('$(MSBuildProjectDirectory)\tokenizer.bin')"><DeploymentContent>true</DeploymentContent></None>
+    <ClInclude Include="src\resident_quant.h"/>
+    <ClCompile Include="src\resident_quant.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\quantized.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\quantized_avx2.cpp"><CompileAsWinRT>false</CompileAsWinRT><AdditionalOptions>/arch:AVX2 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <ClCompile Include="src\core.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\gpu.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\system_profile.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\performance.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="src\avx2_gemm.cpp"><CompileAsWinRT>false</CompileAsWinRT><AdditionalOptions>/arch:AVX2 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+    <AppxManifest Include="Package.appxmanifest"><SubType>Designer</SubType></AppxManifest>
+    <Image Include="Assets\SplashScreen.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\Square150x150Logo.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\Square44x44Logo.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\StoreLogo.png"><DeploymentContent>true</DeploymentContent></Image>
+    <Image Include="Assets\Wide310x150Logo.png"><DeploymentContent>true</DeploymentContent></Image>
+    <None Include="quant_chain_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\quant_chain_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="quant8_sm5.cso" Condition="Exists('$(MSBuildProjectDirectory)\quant8_sm5.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="quant4_sm5.cso" Condition="Exists('$(MSBuildProjectDirectory)\quant4_sm5.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="quant8_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\quant8_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="classifier_top_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\classifier_top_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="classifier_group32_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\classifier_group32_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="classifier_reduce_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\classifier_reduce_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="quant4_sm6.cso" Condition="Exists('$(MSBuildProjectDirectory)\quant4_sm6.cso')"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul_relu.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="matmul_relu_blocked.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_mlp.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_layer2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_layer3.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked1.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_blocked2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_int8_1.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="digits_int8_2.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="monte_carlo.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_stack.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_block.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="transformer_ops.cso"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="vector_add.cso"><DeploymentContent>true</DeploymentContent></None>
+  </ItemGroup>
+  <Target Name="CheckTinyModelFiles" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\model.cgq')" Text="Missing model.cgq. Prepare on Mac and copy beside the project."/>
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\tokenizer.bin')" Text="Missing tokenizer.bin. Close VS and run Download-Model.cmd or copy tokenizer.bin beside the project."/>
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
+</Project>
+

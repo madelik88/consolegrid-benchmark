@@ -1,0 +1,77 @@
+ConsoleGrid v0.27.0 — TinyLLM reale quantizzato / CPU + GPU ibrida
+=================================================================
+Sorgenti Visual Studio UWP per Xbox x64. Evoluzione della v0.26.
+Il modello TinyStories 15M genera racconti in inglese (non è una chat).
+Stesso checkpoint FP32 legacy, tokenizer, prompt e contesto della v0.26.
+
+INSTALLAZIONE
+1. Interrompi eventuale debug (quadrato rosso) ed estrai tutto lo ZIP
+   in una nuova cartella Windows.
+2. Copia stories15M.bin e tokenizer.bin dalla cartella della v0.26
+   ACCANTO a ConsoleGrid.vcxproj. In alternativa esegui Download-Model.cmd.
+   Attendi SUCCESS. I pesi originali non sono inclusi nello ZIP.
+3. Doppio clic su Compile-GPU-shaders.cmd. Verifica che il file
+   quant4_sm6.cso sia apparso accanto al progetto. È necessario per
+   il classificatore GPU. Se manca, il test CPU resta disponibile.
+4. Apri ConsoleGrid.vcxproj. Seleziona Profile | x64.
+   Compilazione > Compila soluzione. Mantiene il fix linker v0.24.
+5. Seleziona Computer remoto e IP Xbox (controlla Dev Home).
+   Autenticazione Universale (solo rete privata fidata), Solo nativo.
+   Avvia e distribuisci con il triangolo verde.
+6. Verifica ConsoleGrid TinyLLM Quant 0.27.0 sulla TV.
+7. Interrompi il debug e apri autonomamente l'app nuova su Xbox.
+   Premi Run TinyStories 15M (CPU + hybrid GPU). Lascia l'app in primo
+   piano fino alla fine; è un confronto di diversi percorsi reali.
+8. Device Portal > ConsoleGrid.TinyLLMQuant > LocalState:
+   scarica tinyllm-quant-normal-report.txt.
+9. Ripeti con debugger collegato e senza pause o breakpoint.
+   Scarica tinyllm-quant-debug-report.txt. Invia entrambi i report.
+
+COSA MISURA
+- FP32: riferimento AVX2/FMA se disponibile, altrimenti scalare.
+  1 thread e pool di worker persistenti da 4 e 8, se disponibili.
+- W8A8 e W4A8: veri pesi delle matrici quantizzati con scale per riga,
+  attivazioni INT8 con scala dinamica per vettore, accumulo INT32,
+  AVX2 se disponibile. Misura con 1 worker e massimo 8 disponibili.
+- GPU ibrida W4A8: SOLO classificatore finale 32000 x 288,
+  circa 61% dei parametri del modello, non 61% garantito del tempo.
+  Pesi INT4 residenti nel buffer GPU (~4,4 MiB), caricati una volta;
+  per token invio delle attivazioni, dispatch, readback dei risultati.
+  Attention, altri strati, KV cache e selezione token sulla CPU.
+  Richiede GPU hardware e shader model 6.4. Budget guard e timeout.
+- Riferimento FP32: confronto dei logit su stessi token (teacher forced)
+  con top-1, L2 relativa media/massima ed errore assoluto massimo.
+  GPU: confronto esatto dei risultati interi del classificatore per
+  tutte le righe della traiettoria di verifica.
+- Generazione greedy separata di massimo 64 token: testo, ID, tok/s
+  prefill/decode, corrispondenza sequenza al riferimento FP32.
+  Confronto della sequenza ibrida contro CPU W4A8.
+  Una traiettoria non basta a dimostrare la qualità generale.
+- Dimensioni pesi quantizzati riportate a parte. Embedding, RMSNorm,
+  KV cache e checkpoint FP32 restano in memoria per confronto.
+  La memoria totale dell'app NON è ancora quella di un modello
+  interamente compresso. Nessun aumento del limite di memoria.
+- Tempi di decode includono inferenza, sincronizzazione, readback GPU
+  e tokenizzazione in uscita; escludono caricamento e quantizzazione.
+- Se il percorso GPU fallisce, il report ne descrive il motivo.
+
+RISULTATI DI RIFERIMENTO V0.26 (misurati dall'utente su Xbox)
+FP32 scalare: 70,96 tok/s; AVX2/FMA 1 thread: 159,390 tok/s normale,
+158,703 tok/s con debugger. Peak app osservato: circa 154 MiB.
+La v0.27 non ha ancora risultati reali su Xbox.
+
+VERIFICHE
+Test portabili Linux: confronto NumPy del modello FP32, packing W4/W8,
+scalar/SIMD, pool persistente e inferenza su fixture sintetica con
+dimensioni TinyStories complete e classificatore GPU simulato.
+Non sono state eseguite qui la compilazione Visual Studio UWP,
+la GPU Direct3D12 né l'inferenza sui pesi pretrained della v0.27.
+Il vantaggio prestazionale o la qualità INT4 sul modello reale
+restano da misurare sulla console.
+
+RIFERIMENTI
+TINYLLM-0.26-REFERENCE.txt conserva istruzioni e fonti del modello.
+https://huggingface.co/karpathy/tinyllamas
+https://github.com/karpathy/llama2.c
+I pesi e tokenizer vengono ottenuti dall'utente separatamente;
+rispettare le licenze upstream. 

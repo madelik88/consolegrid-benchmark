@@ -1,0 +1,67 @@
+ConsoleGrid v0.22.0 — System Profiler (sorgenti Visual Studio)
+===========================================================
+Base: Memory Validation v0.21.0, già compilata e provata su Xbox.
+Identità separata ConsoleGrid.SystemProfiler: le versioni precedenti restano installate.
+Per LAN serve un nuovo pairing; nessun helper Mac necessario per il profiler.
+Non installa driver, non modifica impostazioni di sistema e non aumenta i limiti.
+
+INSTALLAZIONE
+1. Interrompi il debug precedente con il quadrato rosso.
+2. Estrai tutta la cartella dallo ZIP in Windows. Apri ConsoleGrid.vcxproj.
+3. Seleziona Profile | x64. Menu Compilazione > Compila soluzione.
+4. Seleziona Computer remoto e imposta l'IP Xbox (verifica in Dev Home;
+   prima 192.168.x.x), autenticazione Universale, debugger Solo nativo.
+   Usa solo una LAN privata fidata.
+5. Clicca il triangolo verde oppure Debug > Avvia debug. Verifica titolo 0.22.0.
+
+PRIMO TEST
+- Sulla TV seleziona "Run system profiler (15 s)".
+- Lascia ConsoleGrid in primo piano e non mettere in pausa il debugger.
+- Attendi il report, quindi recupera system-profile-debug-report.txt da LocalState
+  tramite Xbox Device Portal, nella cartella della nuova app.
+- Il report deve indicare "Debugger detected: YES".
+- Invia il file; non serve avviare gli altri test.
+
+SECONDO TEST
+- Dopo aver salvato il primo report, termina il debug e avvia ConsoleGrid System
+  Profiler dalla Xbox Dev Home, senza debugger.
+- Esegui lo stesso profiler; il file sarà system-profile-normal-report.txt.
+- Invia entrambi i file. Il report normale deve indicare Debugger detected: NO.
+- Usa lo stesso build Profile, lascia chiuse altre app e non cambiare impostazioni
+  tra le prove, salvo il debugger. Non occorre cancellare o ripristinare nulla.
+
+COSA MISURA
+- Famiglia del dispositivo e versione OS riportata da AnalyticsInfo.
+- CPU: numero logico riportato, hint thread, granularità pagine, CPUID e flag
+  SSE/AVX/AVX2/FMA/F16C/BMI; AVX condizionato allo stato XMM/YMM abilitato dall'OS.
+- GPU: adapter effettivo del device D3D12, flag software, feature level (fino 12.1),
+  shader model (query fino a 6.6), opzioni WaveOps, lane count, FP64, INT64,
+  native 16-bit, resource tier, topologia UMA e cache.
+- Possibilità di creare code Direct/Compute/Copy a priorità normale,
+  frequenza dei timestamp. Nessun comando GPU viene inviato.
+- App usage, current/expected OS limit, DXGI LOCAL/NON_LOCAL usage/budget e
+  reservation per 15 secondi (nessuna richiesta di reservation).
+- Stop se perdita di visibilità, variazione dello stato debugger rilevata,
+  riduzione di budget segnalata o pressione alta o riserva inferiore a 128 MiB.
+  Sono controlli periodici/best effort, non una garanzia contro una chiusura OS.
+
+INTERPRETAZIONE
+- Un HRESULT negativo indica query non disponibile, non necessariamente assenza
+  della funzione hardware. I flag sono dichiarazioni del driver, non benchmark.
+- I thread logici e le wave lanes non indicano core/CU a uso esclusivo.
+- Le dimensioni pubblicizzate dall'adapter non sono memoria allocabile.
+- I budget CPU/app e DXGI non sono additivi. Nessun test misura i 16 GiB fisici.
+- Non sono stati aggiunti test di stress o richieste di memoria più elevate.
+- Restano i vecchi benchmark e i test memoria 0.21.0 (max 1.5 GiB); non occorre
+  ripetere la richiesta da 4 GiB già rifiutata. Profilazione separata dal benchmark.
+
+VERIFICA
+Test portabili di core, contatori, politica memoria e CPUID; XML, riferimenti
+progetto e shader originali verificati in Linux. Compilazione MSVC/UWP e
+test reale Xbox non eseguiti in questo ambiente: da verificare su Visual Studio.
+Stesso toolset v143 / SDK 10.0.22621.0.
+
+Riferimenti Microsoft:
+https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-checkfeaturesupport
+https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiadapter3-queryvideomemoryinfo
+https://learn.microsoft.com/en-us/uwp/api/windows.system.memorymanager.expectedappmemoryusagelimit
