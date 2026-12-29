@@ -19,6 +19,7 @@ private:
     Windows::UI::Xaml::Controls::Button^ transformerButton;
     Windows::UI::Xaml::Controls::Button^ blockButton;
     Windows::UI::Xaml::Controls::Button^ stackButton;
+    Windows::UI::Xaml::Controls::Button^ storiesButton;
     Windows::UI::Xaml::Controls::TextBox^ hostBox;
     Windows::UI::Xaml::Controls::PasswordBox^ codeBox;
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
@@ -27,6 +28,7 @@ private:
     Windows::UI::Xaml::Controls::Button^ forgetButton;
     void ForgetPairing(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void StartNetwork(int mode);
+    void RunStories(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunStack(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunBlock(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunTransformer(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);

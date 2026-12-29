@@ -74,3 +74,11 @@ Official references:
 
 Microsoft SDKs, the Microsoft runtime dependency and GitHub infrastructure are not part of this MIT license; use them under their respective terms.
 
+
+## v0.20.0 — external pretrained Stories260K
+
+Experimental specialized decoder for karpathy/tinyllamas Stories260K (FP32,
+five blocks, 8 query / 4 KV heads, adjacent-pair RoPE). The Mac helper downloads
+and verifies the upstream model and tokenizer, and validates every GPU hidden
+state, logit and generated token. See [STORIES260K](docs/STORIES260K.md).
+No arbitrary model import, Qwen or physical performance claim yet.

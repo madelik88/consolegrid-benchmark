@@ -431,8 +431,9 @@ struct Engine {
     void stack(const std::vector<uint8_t>& shader,const std::vector<float>& weights,unsigned layers,unsigned rounds,
         const std::function<void(double)>& ready,
         const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
-        const std::function<void(const RemoteResult&)>& result){
-        const UINT64 bytes=128ull*128*4, weightBytes=164096ull*4*layers, scratchBytes=(114688ull+32768ull*layers)*4;
+        const std::function<void(const RemoteResult&)>& result,bool stories=false){
+        const unsigned dim=stories?64u:128u, heads=stories?8u:4u;
+        const UINT64 bytes=128ull*dim*4, weightBytes=(stories?45440ull:164096ull)*4*layers, scratchBytes=(stories?(62976ull+8192ull*layers):(114688ull+32768ull*layers))*4;
         auto t=Clock::now();
         auto uw=buffer(weightBytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         auto dw=buffer(weightBytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
@@ -454,9 +455,9 @@ struct Engine {
         for(unsigned i=0;i<rounds;++i){
             unsigned tokens=0,offset=0;std::vector<float> x;
             receive(tokens,offset,x);
-            if(!tokens||tokens>128||offset>=128||tokens+offset>128||(offset&&offset!=cached)||x.size()!=size_t(tokens)*128)
+            if(!tokens||tokens>128||offset>=128||tokens+offset>128||(offset&&offset!=cached)||x.size()!=size_t(tokens)*dim)
                 throw std::invalid_argument("Invalid stack cache append");
-            for(float v:x)if(!std::isfinite(v)||std::abs(v)>8)throw std::invalid_argument("Invalid stack input");
+            for(float v:x)if(!std::isfinite(v)||std::abs(v)>(stories?100.0f:8.0f))throw std::invalid_argument("Invalid stack input");
             t=Clock::now();upload(ux.Get(),x);begin();
             list->CopyBufferRegion(dx.Get(),0,ux.Get(),0,UINT64(x.size())*4);
             transition(dx.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -468,7 +469,7 @@ struct Engine {
             if(timestamps)list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0);
             for(unsigned layer=0;layer<layers;++layer)for(unsigned op=0;op<8;++op){
                 list->SetComputeRoot32BitConstant(3,op|((tokens-1)<<4)|(offset<<11)|(layer<<18),0);
-                list->Dispatch(tokens,op==3?4:1,1);
+                list->Dispatch(tokens,op==3?heads:1,1);
                 uav(scratch.Get());
             }
             if(timestamps){list->EndQuery(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,1);list->ResolveQueryData(queries.Get(),D3D12_QUERY_TYPE_TIMESTAMP,0,2,ticks.Get(),0);}
@@ -671,6 +672,14 @@ void stackSession(const std::vector<uint8_t>& shader,const std::vector<float>& w
     Engine e(monteDevice());e.stack(shader,weights,layers,rounds,ready,receive,result);
 }
 
+void storiesSession(const std::vector<uint8_t>& shader,const std::vector<float>& weights,unsigned rounds,
+    const std::function<void(double)>& ready,
+    const std::function<void(unsigned&,unsigned&,std::vector<float>&)>& receive,
+    const std::function<void(const RemoteResult&)>& result){
+    if(shader.empty()||weights.size()!=45440ull*5||!rounds||rounds>32)throw std::invalid_argument("Stories session shape");
+    for(float v:weights)if(!std::isfinite(v)||std::abs(v)>100.0f)throw std::invalid_argument("Stories invalid weight");
+    Engine e(monteDevice());e.stack(shader,weights,5,rounds,ready,receive,result,true);
+}
 RemoteResult remoteGemm(const std::vector<uint8_t>& matmul,unsigned n,const std::vector<float>& a,const std::vector<float>& b){
     if((n!=128&&n!=256&&n!=512&&n!=1024)||a.size()!=size_t(n)*n||b.size()!=a.size())throw std::invalid_argument("Remote matrix shape");
     for(float x:a)if(!std::isfinite(x)||std::abs(x)>8.0f)throw std::invalid_argument("Remote matrix value");

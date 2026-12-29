@@ -55,6 +55,19 @@ jobs:
           name: trained-digits-model
           path: tools/digits_large_model.json
           if-no-files-found: error
+  pretrained-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pretrained reference dependencies
+        run: python3 -m pip install numpy==2.3.5 sentencepiece
+      - name: Download verified pretrained checkpoint and generate on CPU
+        env:
+          OPENBLAS_NUM_THREADS: "2"
+        run: python3 tools/stories260k.py --local --steps 12
   xbox-package:
     needs: portable-tests
     runs-on: windows-2022
@@ -84,7 +97,7 @@ jobs:
       - name: Upload signed package
         uses: actions/upload-artifact@v4
         with:
-          name: ConsoleGrid-Xbox-x64-v0.18.0-preview
+          name: ConsoleGrid-Xbox-x64-v0.20.0-preview
           path: dist/
           if-no-files-found: error
       - name: Upload diagnostics on failure
