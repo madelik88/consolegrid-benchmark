@@ -4,6 +4,7 @@ import argparse
 import hmac
 import ipaddress
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import time
 
@@ -50,10 +51,7 @@ def send_exact(conn, data, end):
 
 def session(conn, code, timeout=30):
     end = time.monotonic() + timeout
-    expected = b'CGN1' + code.encode('ascii')
-    if not hmac.compare_digest(recv_exact(conn, len(expected), end), expected):
-        raise PermissionError('Pairing rejected')
-    send_exact(conn, b'OKAY', end)
+    authenticate(conn,code,b'CGN1',end)
     for size in SIZES:
         data = recv_exact(conn, size, end)
         if data != payload(size):
@@ -63,13 +61,13 @@ def session(conn, code, timeout=30):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind', required=True, help='Mac private IPv4 address (Wi-Fi or Ethernet)')
+    parser.add_argument('--bind', help='Mac private IPv4 address (Wi-Fi or Ethernet)')
+    parser.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     args = parser.parse_args()
     try:
-        host = private_ipv4(args.bind)
+        host,code=configure(args.bind,args.pair)
     except ValueError as exc:
         parser.error(str(exc))
-    code = f'{secrets.randbelow(100_000_000):08d}'
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

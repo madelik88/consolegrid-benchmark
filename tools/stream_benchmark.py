@@ -18,7 +18,7 @@ def batches(x,rows,count,seed=15):
 
 def median(v):return statistics.median(v)
 
-def run(bind,rows,trials):
+def run(bind,rows,trials,repair=False):
     w,x,_=load_model();infer=model(w)
     data=list(batches(x,rows,2+trials))
     cal=data[:2];fresh=data[2:]
@@ -31,7 +31,7 @@ def run(bind,rows,trials):
             verify_predictions(v,b)
         return times
     before=mac()
-    with connect(bind,w,capacity=rows,requests=64) as s:
+    with connect(bind,w,capacity=rows,requests=64,repair=repair) as s:
         setup=s.setup_seconds;setup_bytes=s.setup_bytes
         # A non-grid full-logit test confirms arbitrary normalized float32 input path.
         probe=cal[0][:min(32,rows)].copy();probe[0,0]=np.float32(.123)
@@ -80,12 +80,12 @@ def run(bind,rows,trials):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind',required=True)
+    p.add_argument('--bind');p.add_argument('--pair',action='store_true')
     p.add_argument('--rows',type=int,default=5760,choices=range(1,8193),metavar='1..8192')
     p.add_argument('--trials',type=int,default=7,choices=range(3,8))
     a=p.parse_args()
     try:
-        report=run(a.bind,a.rows,a.trials);print(report,end='');Path('stream-inference-report.txt').write_text(report)
+        report=run(a.bind,a.rows,a.trials,a.pair);print(report,end='');Path('stream-inference-report.txt').write_text(report)
     except (OSError,ValueError,RuntimeError) as exc:print(f'FAIL: {exc}');return 1
     return 0
 if __name__=='__main__':raise SystemExit(main())

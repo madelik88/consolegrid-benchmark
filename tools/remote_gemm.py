@@ -6,6 +6,7 @@ import ctypes
 import hmac
 import math
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -72,14 +73,8 @@ def job(conn, code, n, a, b, expected, timeout=40):
     if sys.byteorder != 'little' or a.itemsize != 4:
         raise RuntimeError('requires little-endian FP32 host')
     end = time.monotonic() + timeout
-    hello = recv_exact(conn, 12, end)
-    if hello[:4] != b'CGM1':
-        send_exact(conn, b'BADM', end)
-        raise PermissionError('pairing rejected: expected remote GEMM mode (not LAN test)')
-    if not hmac.compare_digest(hello[4:], code.encode('ascii')):
-        send_exact(conn, b'BADC', end)
-        raise PermissionError('pairing rejected: one-time code incorrect')
-    send_exact(conn, b'OKAY', end)
+    authenticate(conn,code,b'CGM1',end)
+
     ab, bb = a.tobytes(), b.tobytes()
     start = time.perf_counter()
     send_exact(conn, struct.pack('<I', n), end)
@@ -98,13 +93,12 @@ def job(conn, code, n, a, b, expected, timeout=40):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind', required=True, help='Mac private IPv4 address')
+    parser.add_argument('--bind', required=False, help='Mac private IPv4 address');parser.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     parser.add_argument('--size', type=int, choices=SIZES, default=512)
     args=parser.parse_args()
     try:
-        host=private_ipv4(args.bind); n=args.size
+        host,code=configure(args.bind,args.pair); n=args.size
         a,b=matrices(n); expected, local, backend=local_reference(a,b,n)
-        code=f'{secrets.randbelow(100_000_000):08d}'
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind((host,PORT)); listener.listen(1); listener.settimeout(180)

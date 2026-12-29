@@ -6,6 +6,7 @@ import concurrent.futures
 import ctypes
 import hmac
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -68,15 +69,7 @@ def local_baseline(engine, jobs, repeats=3):
 
 def pair(conn, code, timeout=10):
     deadline = time.monotonic()+timeout
-    hello = recv_exact(conn,12,deadline)
-    if hello[:4] != b'CGR1':
-        send_exact(conn,b'BADM',deadline)
-        raise PermissionError('Select Run resident layers on Xbox')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',deadline)
-        raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',deadline)
-
+    authenticate(conn,code,b'CGR1',deadline)
 
 def remote_chain(conn, n, layers, xb, wb):
     # Starts after pairing; no validation or packing in this interval.
@@ -139,7 +132,7 @@ def report(n,layers,expected,results,baseline,samples,metrics):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind',required=True)
+    parser.add_argument('--bind',required=False);parser.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     parser.add_argument('--size',type=int,choices=SIZES,default=1024)
     parser.add_argument('--layers',type=int,choices=LAYERS,default=32)
     parser.add_argument('--jobs',type=int,choices=range(2,33),default=24,
@@ -148,14 +141,13 @@ def main():
     try:
         if sys.byteorder!='little' or array.array('f').itemsize!=4:
             raise RuntimeError('requires little-endian FP32')
-        host=private_ipv4(args.bind)
+        host,code=configure(args.bind,args.pair)
         n,layers,count=args.size,args.layers,args.jobs
         jobs,w=job_inputs(n,count)
         engine=AccelerateChain(n,layers,w)
         print(f'Running all-Mac baseline ({count} jobs x 3 trials)...',flush=True)
         expected,base,samples=local_baseline(engine,jobs)
         xb,wb=jobs[0].tobytes(),w.tobytes()
-        code=f'{secrets.randbelow(100_000_000):08d}'
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)

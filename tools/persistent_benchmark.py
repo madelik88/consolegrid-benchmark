@@ -5,6 +5,7 @@ import array
 import concurrent.futures
 import hmac
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -22,15 +23,7 @@ RESULT = struct.Struct('<4sIQQQ')
 
 def pair(conn, code):
     end = time.monotonic()+10
-    hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGP1':
-        send_exact(conn,b'BADM',end)
-        raise PermissionError('Select Run persistent GPU session on Xbox 0.7.0')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end)
-        raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',end)
-
+    authenticate(conn,code,b'CGP1',end)
 
 def remote_session(conn,n,layers,inputs,weights):
     """Fixed number of independent chains, weight transmitted once."""
@@ -106,7 +99,7 @@ def report(n,layers,expected,results,baseline,samples,remote_count,stats):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind',required=True)
+    p.add_argument('--bind',required=False);p.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     p.add_argument('--size',type=int,choices=SIZES,default=1024)
     p.add_argument('--layers',type=int,choices=LAYERS,default=32)
     p.add_argument('--jobs',type=int,default=24)
@@ -117,13 +110,13 @@ def main():
     try:
         if sys.byteorder!='little' or array.array('f').itemsize!=4:
             raise RuntimeError('requires little-endian FP32')
-        host=private_ipv4(a.bind);n,layers,count,rc=a.size,a.layers,a.jobs,a.remote_jobs
+        host,code=configure(a.bind,a.pair);n,layers,count,rc=a.size,a.layers,a.jobs,a.remote_jobs
         jobs,w=job_inputs(n,count)
         engine=AccelerateChain(n,layers,w)
         print(f'Running all-Mac baseline ({count} jobs x 3 trials)...',flush=True)
         expected,base,samples=local_baseline(engine,jobs)
         packed=[x.tobytes() for x in jobs[:rc]]
-        weights=w.tobytes();code=f'{secrets.randbelow(100_000_000):08d}'
+        weights=w.tobytes()
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)
@@ -143,3 +136,4 @@ def main():
     return 0
 
 if __name__=='__main__':raise SystemExit(main())
+

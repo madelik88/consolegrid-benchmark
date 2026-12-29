@@ -6,6 +6,7 @@ import concurrent.futures
 import hmac
 import json
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -84,14 +85,7 @@ def verify(actual,expected):
 
 def pair(conn,code):
     end=time.monotonic()+10
-    hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGI5':
-        send_exact(conn,b'BADM',end)
-        raise PermissionError('Select Run digits AI inference on Xbox')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end)
-        raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',end)
+    authenticate(conn,code,b'CGI5',end)
 
 def setup(conn,w,q,x,rounds):
     end=time.monotonic()+45
@@ -237,7 +231,7 @@ def report(x,y,expected,quant_expected,before,after,trials,results):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind',required=True)
+    p.add_argument('--bind',required=False);p.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     p.add_argument('--copies',type=int,choices=range(1,17),default=16)
     p.add_argument('--trials',type=int,choices=range(3,8),default=7)
     a=p.parse_args()
@@ -248,7 +242,7 @@ def main():
         q,qref=quantize_hidden(w)
         infer=model(w);expected=infer(x);quant_expected=model(qref)(x)
         before=baseline(infer,x,expected)
-        host=private_ipv4(a.bind);code=f'{secrets.randbelow(100_000_000):08d}'
+        host,code=configure(a.bind,a.pair)
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)

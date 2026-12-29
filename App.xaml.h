@@ -22,6 +22,8 @@ private:
     Windows::UI::Xaml::Controls::TextBlock^ lanOutput;
     Windows::UI::Xaml::Controls::TextBlock^ output;
     Windows::UI::Core::CoreDispatcher^ dispatcher;
+    Windows::UI::Xaml::Controls::Button^ forgetButton;
+    void ForgetPairing(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void StartNetwork(int mode);
     void RunTransformer(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
     void RunDigits(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);

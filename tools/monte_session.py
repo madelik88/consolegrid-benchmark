@@ -3,6 +3,7 @@
 import argparse
 import hmac
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -16,14 +17,7 @@ from lan_probe import PORT, private_ipv4, recv_exact, send_exact
 
 def pair(conn,code):
     end=time.monotonic()+10
-    hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGC2':
-        send_exact(conn,b'BADM',end)
-        raise PermissionError('Select Run persistent Monte Carlo on Xbox 0.9.0')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end)
-        raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',end)
+    authenticate(conn,code,b'CGC2',end)
 
 def candidates(jobs):
     return sorted({max(1,jobs//2),max(1,jobs-3),max(1,jobs-2),max(1,jobs-1),jobs})
@@ -92,7 +86,7 @@ def summary(n,jobs,threads,before,after,session,trials):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind',required=True)
+    p.add_argument('--bind',required=False);p.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     p.add_argument('--samples',type=int,choices=m.SAMPLES,default=1<<26)
     p.add_argument('--jobs',type=int,choices=range(1,9),default=8)
     p.add_argument('--remote-jobs',type=int,help='fixed split; default auto-calibrates')
@@ -104,13 +98,12 @@ def main():
         p.error('invalid seed or remote job count')
     try:
         if sys.byteorder!='little': raise ValueError('little-endian host required')
-        host=private_ipv4(a.bind)
+        host,code=configure(a.bind,a.pair)
         with tempfile.TemporaryDirectory(prefix='consolegrid-session-') as td:
             count=m.compile_native(td)
             count(1<<20,a.seed,a.threads)
             print('Running 7 all-Mac baseline trials...',flush=True)
             expected,before=local_series(count,a.samples,a.jobs,a.seed,a.threads)
-            code=f'{secrets.randbelow(100_000_000):08d}'
             with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                 listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)

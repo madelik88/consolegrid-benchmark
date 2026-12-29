@@ -6,6 +6,7 @@ import ctypes
 import hmac
 import math
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import statistics
 import struct
@@ -69,13 +70,9 @@ def job(conn,code,n,layers,x,w,expected,timeout=40,kernel='baseline'):
         raise ValueError('invalid chain size')
     if sys.byteorder!='little' or x.itemsize!=4: raise RuntimeError('requires little-endian FP32 host')
     end=time.monotonic()+timeout
-    hello=recv_exact(conn,12,end)
-    if kernel not in ('baseline','blocked'): raise ValueError('unknown kernel')
-    if hello[:4]!=(b'CGT1' if kernel=='blocked' else b'CGR1'):
-        send_exact(conn,b'BADM',end); raise PermissionError('pairing rejected: wrong button for selected --kernel')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end); raise PermissionError('pairing rejected: one-time code incorrect')
-    send_exact(conn,b'OKAY',end)
+    if kernel not in ('baseline','blocked'):raise ValueError('unknown kernel')
+    authenticate(conn,code,b'CGT1' if kernel=='blocked' else b'CGR1',end)
+
     xb,wb=x.tobytes(),w.tobytes()
     start=time.perf_counter()
     send_exact(conn,struct.pack('<II',n,layers),end);send_exact(conn,xb,end);send_exact(conn,wb,end)
@@ -89,11 +86,10 @@ def job(conn,code,n,layers,x,w,expected,timeout=40,kernel='baseline'):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--bind',required=True);p.add_argument('--size',type=int,choices=SIZES,default=512);p.add_argument('--layers',type=int,choices=LAYERS,default=16);p.add_argument('--kernel',choices=('baseline','blocked'),default='baseline');args=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--bind',required=False);p.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox');p.add_argument('--size',type=int,choices=SIZES,default=512);p.add_argument('--layers',type=int,choices=LAYERS,default=16);p.add_argument('--kernel',choices=('baseline','blocked'),default='baseline');args=p.parse_args()
     try:
-        host=private_ipv4(args.bind); n,layers=args.size,args.layers
+        host,code=configure(args.bind,args.pair); n,layers=args.size,args.layers
         x,w=inputs(n); expected,local,backend=reference(x,w,n,layers)
-        code=f'{secrets.randbelow(100_000_000):08d}'
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)
             print(f'ConsoleGrid resident {n} x {n}, {layers} dense/ReLU layers | Mac: {host}:{PORT}\nOne-time code: {code}',flush=True)
@@ -116,3 +112,4 @@ def main():
     return 0
 
 if __name__=='__main__':raise SystemExit(main())
+

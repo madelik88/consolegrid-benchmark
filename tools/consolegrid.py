@@ -4,6 +4,7 @@ Trusted private LAN only; pairing is not encryption. No arbitrary model executio
 import concurrent.futures
 import contextlib
 import secrets
+from paired_lan import configure
 import socket
 import struct
 import time
@@ -120,10 +121,10 @@ class InferenceSession:
             finally:self.abort()
 
 @contextlib.contextmanager
-def connect(bind,w=None,capacity=8192,requests=64):
+def connect(bind=None,w=None,capacity=8192,requests=64,repair=False):
     """Wait for one Xbox connection, then expose serial predict() calls."""
     if w is None:w=load_model()[0]
-    host=private_ipv4(bind);code=f'{secrets.randbelow(100_000_000):08d}'
+    host,code=configure(bind,repair)
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)

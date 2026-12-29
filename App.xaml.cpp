@@ -51,12 +51,55 @@ bool validCode(String^ value){
     for(wchar_t c:std::wstring(value->Data()))if(c<L'0'||c>L'9')return false;
     return true;
 }
+// Keep a single app-private record, tied to the exact private Mac address.
+using namespace Windows::Security::Cryptography;
+using namespace Windows::Security::Cryptography::Core;
+String^ setting(String^ name){
+    auto values=ApplicationData::Current->LocalSettings->Values;
+    return values->HasKey(name)?dynamic_cast<String^>(values->Lookup(name)):nullptr;
+}
+Array<unsigned char>^ savedSecret(String^ host){
+    auto record=setting(L"PairingV2");
+    if(!record)return nullptr;
+    std::wstring value(record->Data()),prefix=std::wstring(host->Data())+L"|";
+    if(value.compare(0,prefix.size(),prefix)!=0)return nullptr;
+    try{
+        auto buffer=CryptographicBuffer::DecodeFromBase64String(ref new String(value.substr(prefix.size()).c_str()));
+        Array<unsigned char>^ key=nullptr;CryptographicBuffer::CopyToByteArray(buffer,&key);
+        return key&&key->Length==32?key:nullptr;
+    }catch(...){return nullptr;}
+}
+void saveSecret(String^ host,Array<unsigned char>^ key){
+    auto encoded=CryptographicBuffer::EncodeToBase64String(CryptographicBuffer::CreateFromByteArray(key));
+    std::wstring value=std::wstring(host->Data())+L"|"+encoded->Data();
+    ApplicationData::Current->LocalSettings->Values->Insert(L"PairingV2",ref new String(value.c_str()));
+}
+Array<unsigned char>^ proof(Array<unsigned char>^ key,Array<unsigned char>^ hello,
+    Array<unsigned char>^ xnonce,Array<unsigned char>^ mnonce,unsigned char role){
+    auto data=ref new Array<unsigned char>(77);
+    std::memcpy(data->Data,"CGPAIR2|",8);
+    std::memcpy(data->Data+8,hello->Data,4);
+    std::memcpy(data->Data+12,xnonce->Data,32);
+    std::memcpy(data->Data+44,mnonce->Data,32);
+    data[76]=role;
+    auto provider=MacAlgorithmProvider::OpenAlgorithm(MacAlgorithmNames::HmacSha256);
+    auto signing=provider->CreateKey(CryptographicBuffer::CreateFromByteArray(key));
+    auto signature=CryptographicEngine::Sign(signing,CryptographicBuffer::CreateFromByteArray(data));
+    Array<unsigned char>^ out=nullptr;CryptographicBuffer::CopyToByteArray(signature,&out);return out;
+}
+bool sameProof(Array<unsigned char>^ a,Array<unsigned char>^ b){
+    if(!a||!b||a->Length!=32||b->Length!=32)return false;
+    unsigned diff=0;for(unsigned i=0;i<32;++i)diff|=a[i]^b[i];return diff==0;
+}
 std::wstring lanProbe(String^ host,String^ code,int mode){
     const bool remote=mode!=0,resident=mode>=2,blocked=mode==3,session=mode==4,monte=mode>=5&&mode<=7,montePersistent=mode==6||mode==7,monteGrouped=mode==7,digits=mode==8,transformer=mode==9;
     using namespace Windows::Networking;
     using namespace Windows::Networking::Sockets;
     using Clock=std::chrono::steady_clock;
-    if(!validPrivateHost(host)||!validCode(code))throw std::invalid_argument("Enter a private IPv4 address and eight digits.");
+    if(!validPrivateHost(host))throw std::invalid_argument("Enter a private IPv4 address.");
+    bool automatic=code->Length()==0;
+    auto key=automatic?savedSecret(host):nullptr;
+    if((automatic&&!key)||(!automatic&&!validCode(code)))throw std::invalid_argument("Enter a pairing code or use saved pairing.");
     auto socket=ref new StreamSocket();
     socket->Control->NoDelay=true;
     Windows::Foundation::TimeSpan deadline;deadline.Duration=remote?600000000LL:400000000LL;
@@ -99,13 +142,27 @@ std::wstring lanProbe(String^ host,String^ code,int mode){
         phase="Pairing";
         auto hello=ref new Array<unsigned char>(12);
         hello[0]='C';hello[1]='G';hello[2]=transformer?'F':digits?'I':monte?'C':(session?'P':(blocked?'T':(resident?'R':(remote?'M':'N'))));hello[3]=digits?'5':(monteGrouped?'3':(montePersistent?'2':'1'));
-        for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
-        send(hello);auto ack=receive(4);
+        if(automatic)std::memcpy(hello->Data+4,"AUTO0001",8);
+        else for(unsigned i=0;i<8;++i)hello[4+i]=static_cast<unsigned char>(code->Data()[i]);
+        send(hello);auto ack=receive(4);bool enrolled=false;
+        if(automatic){
+            if(std::memcmp(ack->Data,"CHL2",4)!=0)throw std::runtime_error("Saved pairing rejected; use --pair on Mac and enter the new code");
+            auto mnonce=receive(32);Array<unsigned char>^ xnonce=nullptr;
+            CryptographicBuffer::CopyToByteArray(CryptographicBuffer::GenerateRandom(32),&xnonce);
+            send(xnonce);
+            if(!sameProof(receive(32),proof(key,hello,xnonce,mnonce,'M')))throw std::runtime_error("Mac authentication failed; re-pair only on trusted LAN");
+            send(proof(key,hello,xnonce,mnonce,'X'));ack=receive(4);
+        }else if(std::memcmp(ack->Data,"KEY2",4)==0){
+            key=receive(32);auto confirm=ref new Array<unsigned char>(4);
+            std::memcpy(confirm->Data,"SAV2",4);send(confirm);ack=receive(4);enrolled=true;
+        }
         if(ack[0]=='B'&&ack[1]=='A'&&ack[2]=='D'){
             if(ack[3]=='M')throw std::runtime_error("Mac helper and Xbox mode differ");
             if(ack[3]=='C')throw std::runtime_error("One-time code incorrect");
         }
         if(ack[0]!='O'||ack[1]!='K'||ack[2]!='A'||ack[3]!='Y')throw std::runtime_error("Pairing rejected");
+        if(enrolled)saveSecret(host,key);
+        ApplicationData::Current->LocalSettings->Values->Insert(L"MacAddress",host);
 
         if(transformer){
             phase="Transformer session";
@@ -391,7 +448,7 @@ App::App(){InitializeComponent();}
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^){
     auto panel=ref new StackPanel();
     panel->Margin=Thickness(48);
-    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.16.0 preview";title->FontSize=36;
+    auto title=ref new TextBlock();title->Text=L"ConsoleGrid Benchmark 0.16.1 preview";title->FontSize=36;
     title->TextWrapping=TextWrapping::Wrap;
     panel->Children->Append(title);
     auto subtitle=ref new TextBlock();subtitle->Text=L"CPU, memory and Direct3D compute | Press A on Run benchmark.";
@@ -403,7 +460,10 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     auto lanTitle=ref new TextBlock();lanTitle->Text=L"LAN, remote GEMM and resident layers (Mac helper running)";lanTitle->FontSize=22;lanTitle->Margin=Thickness(0,20,0,4);
     panel->Children->Append(lanTitle);
     hostBox=ref new TextBox();hostBox->Header=L"Mac private IPv4";hostBox->PlaceholderText=L"192.168.x.x";hostBox->MaxLength=15;panel->Children->Append(hostBox);
-    codeBox=ref new PasswordBox();codeBox->Header=L"One-time 8-digit pairing code";codeBox->MaxLength=8;panel->Children->Append(codeBox);
+    auto remembered=setting(L"MacAddress");if(remembered&&validPrivateHost(remembered))hostBox->Text=remembered;
+    codeBox=ref new PasswordBox();codeBox->Header=L"Pairing code (leave blank after pairing)";codeBox->MaxLength=8;panel->Children->Append(codeBox);
+    forgetButton=ref new Button();forgetButton->Content=L"Forget saved pairing";forgetButton->Click+=ref new RoutedEventHandler(this,&App::ForgetPairing);
+    panel->Children->Append(forgetButton);
     lanButton=ref new Button();lanButton->Content=L"Run LAN test";lanButton->Click+=ref new RoutedEventHandler(this,&App::RunLan);
     panel->Children->Append(lanButton);
     remoteButton=ref new Button();remoteButton->Content=L"Run remote GEMM";remoteButton->Click+=ref new RoutedEventHandler(this,&App::RunRemote);
@@ -434,10 +494,10 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
     Window::Current->Activate();runButton->Focus(FocusState::Programmatic);
 }
 void App::Run(Object^,RoutedEventArgs^){
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;transformerButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;transformerButton->IsEnabled=false;forgetButton->IsEnabled=false;output->Text=L"Running CPU, memory and GPU tests. Please keep this app open...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this](Windows::Foundation::IAsyncAction^){
         std::wostringstream report;report<<std::fixed<<std::setprecision(3);
-        report<<L"ConsoleGrid Benchmark v0.16.0 preview | Release x64 | FP32\n";
+        report<<L"ConsoleGrid Benchmark v0.16.1 preview | Release x64 | FP32\n";
         try {
             auto usage=MemoryManager::AppMemoryUsage;auto limit=MemoryManager::AppMemoryUsageLimit;
             auto remaining=limit>usage?limit-usage:0;
@@ -482,7 +542,7 @@ void App::Run(Object^,RoutedEventArgs^){
         catch(...){report<<L"\nReport save failed";}
         auto finalText=ref new String(report.str().c_str());
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,finalText](){
-            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;transformerButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
+            output->Text=finalText;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;transformerButton->IsEnabled=true;forgetButton->IsEnabled=true;runButton->Focus(FocusState::Programmatic);
         }));
     }));
 }
@@ -497,11 +557,17 @@ void App::RunMontePersistent(Object^,RoutedEventArgs^){StartNetwork(6);}
 void App::RunMonteGrouped(Object^,RoutedEventArgs^){StartNetwork(7);}
 void App::RunDigits(Object^,RoutedEventArgs^){StartNetwork(8);}
 void App::RunTransformer(Object^,RoutedEventArgs^){StartNetwork(9);}
+void App::ForgetPairing(Object^,RoutedEventArgs^){
+    auto values=ApplicationData::Current->LocalSettings->Values;
+    if(values->HasKey(L"PairingV2"))values->Remove(L"PairingV2");
+    if(values->HasKey(L"MacAddress"))values->Remove(L"MacAddress");
+    hostBox->Text=L"";codeBox->Password=L"";lanOutput->Text=L"Pairing forgotten. Run Mac helper with --pair --bind and enter the new code.";
+}
 void App::StartNetwork(int mode){
     bool remote=mode!=0;
     auto host=hostBox->Text;auto code=codeBox->Password;
-    if(!validPrivateHost(host)||!validCode(code)){lanOutput->Text=L"Enter the Mac private IPv4 and current eight-digit code.";return;}
-    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;transformerButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
+    if(!validPrivateHost(host)||(!validCode(code)&&!(code->Length()==0&&savedSecret(host)))){lanOutput->Text=L"Enter Mac private IPv4 and pairing code, or leave code blank if already paired.";return;}
+    runButton->IsEnabled=false;lanButton->IsEnabled=false;remoteButton->IsEnabled=false;residentButton->IsEnabled=false;blockedButton->IsEnabled=false;sessionButton->IsEnabled=false;monteButton->IsEnabled=false;montePersistentButton->IsEnabled=false;monteGroupedButton->IsEnabled=false;digitsButton->IsEnabled=false;transformerButton->IsEnabled=false;forgetButton->IsEnabled=false;hostBox->IsEnabled=false;codeBox->IsEnabled=false;
     codeBox->Password=L"";lanOutput->Text=remote?L"Remote GPU job (up to 60 seconds)...":L"Connecting to Mac (up to 40 seconds)...";
     ThreadPool::RunAsync(ref new WorkItemHandler([this,host,code,remote,mode](Windows::Foundation::IAsyncAction^){
         std::wstring result;
@@ -515,7 +581,7 @@ void App::StartNetwork(int mode){
             create_task(FileIO::WriteTextAsync(f,content)).get();
         }catch(...){}
         dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([this,content](){
-            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;transformerButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
+            lanOutput->Text=content;runButton->IsEnabled=true;lanButton->IsEnabled=true;remoteButton->IsEnabled=true;residentButton->IsEnabled=true;blockedButton->IsEnabled=true;sessionButton->IsEnabled=true;monteButton->IsEnabled=true;montePersistentButton->IsEnabled=true;monteGroupedButton->IsEnabled=true;digitsButton->IsEnabled=true;transformerButton->IsEnabled=true;forgetButton->IsEnabled=true;hostBox->IsEnabled=true;codeBox->IsEnabled=true;
         }));
     }));
 }

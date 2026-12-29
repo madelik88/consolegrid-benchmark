@@ -4,6 +4,7 @@ Private LAN, synthetic bounded operands only. Pairing is not encryption.
 import argparse
 import hmac
 import secrets
+from paired_lan import authenticate, configure
 import socket
 import struct
 import time
@@ -54,12 +55,7 @@ def reference(shape,a,b):
     return swiglu(a,b).ravel()
 
 def pair(conn,code,end):
-    hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGF1':
-        send_exact(conn,b'BADM',end);raise PermissionError('Select Run Transformer operators')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end);raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',end)
+    authenticate(conn,code,b'CGF1',end)
 
 def request(conn,shape,a,b,expected,end):
     n,m=counts(shape)
@@ -85,7 +81,7 @@ def run(conn,code,cases=CASES,trials=TRIALS):
     pair(conn,code,end)
     rng=np.random.default_rng(20261229)
     send_exact(conn,struct.pack('<I',len(cases)*trials),end)
-    lines=['ConsoleGrid v0.16.0 Transformer operators: PASS']
+    lines=['ConsoleGrid v0.16.1 Transformer operators: PASS']
     values=0
     for name,shape in cases:
         results=[];locals_=[];errors=[]
@@ -109,11 +105,10 @@ def run(conn,code,cases=CASES,trials=TRIALS):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind',required=True)
+    parser.add_argument('--bind',required=False);parser.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     args=parser.parse_args()
     try:
-        host=private_ipv4(args.bind)
-        code=f'{secrets.randbelow(100_000_000):08d}'
+        host,code=configure(args.bind,args.pair)
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)

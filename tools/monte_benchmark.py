@@ -6,6 +6,7 @@ import ctypes
 import hmac
 import pathlib
 import secrets
+from paired_lan import authenticate, configure
 import shutil
 import socket
 import statistics
@@ -57,15 +58,7 @@ def compile_native(directory):
 
 def pair(conn,code):
     end=time.monotonic()+10
-    hello=recv_exact(conn,12,end)
-    if hello[:4]!=b'CGC1':
-        send_exact(conn,b'BADM',end)
-        raise PermissionError('Select Run Monte Carlo GPU on Xbox 0.8.0')
-    if not hmac.compare_digest(hello[4:],code.encode('ascii')):
-        send_exact(conn,b'BADC',end)
-        raise PermissionError('Incorrect one-time code')
-    send_exact(conn,b'OKAY',end)
-
+    authenticate(conn,code,b'CGC1',end)
 
 def remote_batch(conn,n,jobs,seed):
     if n not in SAMPLES or not 1<=jobs<=8 or not 0<=seed<=MASK:
@@ -138,7 +131,7 @@ def report(n,jobs,rc,threads,expected,results,base,times,stats):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--bind',required=True)
+    p.add_argument('--bind',required=False);p.add_argument('--pair',action='store_true',help='re-enroll trusted Xbox')
     p.add_argument('--samples',type=int,choices=SAMPLES,default=1<<26)
     p.add_argument('--jobs',type=int,default=8)
     p.add_argument('--remote-jobs',type=int,default=4)
@@ -149,13 +142,12 @@ def main():
         p.error('1..8 jobs, 1..jobs remote jobs, uint32 seed')
     try:
         if sys.byteorder!='little':raise RuntimeError('little-endian host required')
-        host=private_ipv4(a.bind);n,jobs,rc,seed,threads=a.samples,a.jobs,a.remote_jobs,a.seed,a.threads
+        host,code=configure(a.bind,a.pair);n,jobs,rc,seed,threads=a.samples,a.jobs,a.remote_jobs,a.seed,a.threads
         with tempfile.TemporaryDirectory(prefix='consolegrid-monte-') as td:
             print('Compiling the native C++ reference locally...',flush=True)
             count=compile_native(td)
             print(f'Running all-Mac baseline ({n*jobs:,} samples x 3 trials)...',flush=True)
             expected,base,times=baseline(count,n,jobs,seed,threads)
-            code=f'{secrets.randbelow(100_000_000):08d}'
             with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                 listener.bind((host,PORT));listener.listen(1);listener.settimeout(180)
@@ -175,3 +167,4 @@ def main():
     return 0
 
 if __name__=='__main__':raise SystemExit(main())
+
