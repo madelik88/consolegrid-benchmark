@@ -1,5 +1,7 @@
 # ConsoleGrid Benchmark v0.1.0
 
+> **Research update (2027-01-02):** [Results through the v0.52 development milestone](docs/results/2027-01-02.md) · [Measurement extracts](docs/results/2027-01-02-measurements.md) · [Report index](docs/results/2027-01-02-index.csv). This new report records the retail Xbox Series X / Mac M3 experiments and limitations. The original v0.1.0 description below is retained as historical release documentation. v0.52 hardware validation is pending.
+
 A native C++/CX Universal Windows Platform (x64) experimental benchmarking application for retail Xbox Series X|S in Developer Mode. MIT licensed source. No GDK, jailbreak, remote execution service, networking capabilities or AI model needed.
 
 **Status:** source prototype, not a certified Xbox binary. Portable C++ tests passed on Linux; the Windows build, self-signed package generation, shader compilation, installation and GPU execution have **not** yet been run. The GitHub Actions workflow is supplied to build and validate the APPX on Windows. Do not interpret the source release as an installable package.
